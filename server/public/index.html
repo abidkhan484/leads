@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Reddit Leads</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">Reddit Leads</div>
+      <label class="project-pick">
+        <span class="sr-only">Project</span>
+        <select id="project"></select>
+      </label>
+      <nav class="tabs" role="tablist">
+        <button role="tab" data-tab="feed" aria-selected="true">Feed</button>
+        <button role="tab" data-tab="keywords" aria-selected="false">Keywords &amp; Subreddits</button>
+        <button role="tab" data-tab="settings" aria-selected="false">Settings</button>
+      </nav>
+    </header>
+
+    <main>
+      <!-- Feed -->
+      <section id="tab-feed" class="tab-panel">
+        <div class="counts" id="counts" aria-label="Posts per status"></div>
+
+        <div class="toolbar">
+          <div class="filters">
+            <label class="f-score"
+              >Min score <output id="minScoreOut">0</output>
+              <input type="range" id="minScore" min="0" max="100" step="5" value="0" />
+            </label>
+            <label
+              >Status
+              <select id="status">
+                <option value="new,pending" selected>New + Pending</option>
+                <option value="new">New</option>
+                <option value="pending">Pending</option>
+                <option value="replied">Replied</option>
+                <option value="rejected">Rejected</option>
+                <option value="archived">Archived</option>
+                <option value="all">All</option>
+              </select>
+            </label>
+            <label
+              >Subreddit
+              <select id="subreddit">
+                <option value="">All</option>
+              </select>
+            </label>
+            <label
+              >Age
+              <select id="age">
+                <option value="1">24 h</option>
+                <option value="3">3 days</option>
+                <option value="7">7 days</option>
+                <option value="30">30 days</option>
+                <option value="0" selected>Any</option>
+              </select>
+            </label>
+          </div>
+          <div class="actions">
+            <button id="fetchBtn" class="btn">Fetch now</button>
+            <button id="scoreBtn" class="btn">Score now</button>
+          </div>
+        </div>
+
+        <details class="add-post">
+          <summary>Add a post by hand</summary>
+          <form id="addForm" class="add-form">
+            <label
+              >Reddit thread URL<input
+                name="url"
+                type="url"
+                required
+                maxlength="2000"
+                placeholder="https://www.reddit.com/r/shopify/comments/abc123/..."
+            /></label>
+            <label
+              >Post text <span class="muted">(optional: paste the post so scoring and drafts see all of it)</span>
+              <textarea name="text" rows="4" maxlength="100000"></textarea>
+            </label>
+            <div class="form-foot"><button class="btn primary" type="submit">Add post</button></div>
+          </form>
+        </details>
+
+        <div id="job" class="job" hidden>
+          <div class="job-head">
+            <span id="jobTitle"></span><button id="jobClose" class="btn-link" hidden>Dismiss</button>
+          </div>
+          <pre id="jobLog"></pre>
+        </div>
+
+        <p class="hint">Keys: <kbd>j</kbd>/<kbd>k</kbd> move · <kbd>r</kbd> replied · <kbd>x</kbd> reject</p>
+        <div id="feed" class="feed" aria-live="polite"></div>
+      </section>
+
+      <!-- Keywords & Subreddits -->
+      <section id="tab-keywords" class="tab-panel" hidden>
+        <form id="kwForm" class="panel-form">
+          <p class="muted">One per line. Changes apply to the next fetch.</p>
+          <div class="grid2">
+            <label>Keywords<textarea name="keywords" rows="10" spellcheck="false"></textarea></label>
+            <label>Negative keywords<textarea name="negativeKeywords" rows="10" spellcheck="false"></textarea></label>
+            <label
+              >Subreddits <span class="muted">(without r/)</span
+              ><textarea name="subreddits" rows="10" spellcheck="false"></textarea>
+            </label>
+            <label>Competitors<textarea name="competitors" rows="10" spellcheck="false"></textarea></label>
+          </div>
+          <div class="form-foot">
+            <button class="btn primary" type="submit">Save</button><span class="save-msg" aria-live="polite"></span>
+          </div>
+        </form>
+      </section>
+
+      <!-- Settings -->
+      <section id="tab-settings" class="tab-panel" hidden>
+        <form id="settingsForm" class="panel-form">
+          <h2>Project</h2>
+          <div class="grid2">
+            <label>Name<input name="name" type="text" maxlength="200" /></label>
+            <label>URL<input name="url" type="url" maxlength="2000" /></label>
+          </div>
+          <label>Description<textarea name="description" rows="3"></textarea></label>
+          <div class="grid2">
+            <label>Max post age (days)<input name="maxAgeDays" type="number" min="1" max="365" /></label>
+            <label>Min score for draft<input name="minScoreForDraft" type="number" min="0" max="100" /></label>
+          </div>
+
+          <h2>Reply style</h2>
+          <div class="grid2">
+            <label>Tone<input name="rs.tone" type="text" maxlength="100" placeholder="helpful" /></label>
+            <label>Formality<input name="rs.formality" type="text" maxlength="100" placeholder="casual" /></label>
+            <label>Max characters<input name="rs.maxChars" type="number" min="50" max="10000" /></label>
+            <label
+              >Mention product
+              <select name="rs.mentionProduct">
+                <option value="never">Never</option>
+                <option value="when-relevant">When relevant</option>
+                <option value="always">Always</option>
+              </select>
+            </label>
+            <label
+              >Call to action
+              <select name="rs.cta">
+                <option value="none">None</option>
+                <option value="soft">Soft</option>
+              </select>
+            </label>
+          </div>
+          <label class="check"
+            ><input name="rs.disclose" type="checkbox" /> Disclose affiliation when the product is named</label
+          >
+          <label class="check"><input name="rs.emojis" type="checkbox" /> Allow emojis</label>
+          <div class="form-foot">
+            <button class="btn primary" type="submit">Save</button><span class="save-msg" aria-live="polite"></span>
+          </div>
+        </form>
+      </section>
+    </main>
+
+    <div id="toast" class="toast" role="status" hidden></div>
+
+    <template id="cardTpl">
+      <article class="card" tabindex="-1">
+        <div class="card-head">
+          <span class="badge"></span>
+          <span class="sub"></span>
+          <span class="age muted"></span>
+          <span
+            class="snippet-badge"
+            title="Only the search-result snippet is known. Paste the full post text below for better scores and drafts."
+            hidden
+            >snippet only</span
+          >
+          <span class="source muted"></span>
+          <span class="status-pill"></span>
+        </div>
+        <h3 class="title"></h3>
+        <div class="kw"></div>
+        <p class="reason"></p>
+        <details class="body-wrap">
+          <summary class="body-summary">Post text</summary>
+          <textarea
+            class="body-edit"
+            rows="6"
+            maxlength="100000"
+            placeholder="Paste the full post text from the thread here."
+          ></textarea>
+          <div class="row"><button class="btn save-body" type="button">Save post text</button></div>
+        </details>
+        <label class="draft-label"
+          >Draft reply <span class="edited muted" hidden>edited</span>
+          <textarea class="draft" rows="4" placeholder="No draft yet. Write one or regenerate."></textarea>
+        </label>
+        <div class="row">
+          <button class="btn copy">Copy</button>
+          <button class="btn regen">Regenerate draft</button>
+          <a class="btn open" target="_blank" rel="noopener noreferrer">Open thread ↗</a>
+        </div>
+        <div class="row status-row">
+          <button class="btn st" data-status="pending">Pending</button>
+          <button class="btn st" data-status="replied">Replied</button>
+          <button class="btn st" data-status="rejected">Reject</button>
+          <button class="btn st" data-status="archived">Archive</button>
+        </div>
+        <label class="notes-label"
+          >Notes<input class="notes" type="text" maxlength="20000" placeholder="Private notes"
+        /></label>
+      </article>
+    </template>
+  </body>
+</html>

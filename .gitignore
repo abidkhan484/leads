@@ -1,0 +1,14 @@
+# runtime data and secrets
+data/
+.env
+.env.*
+!.env.example
+
+# deps / tooling
+node_modules/
+*.tmp
+*.lock
+*.log
+.DS_Store
+.vscode/
+.idea/
