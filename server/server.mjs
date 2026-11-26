@@ -17,11 +17,12 @@ import {
   updatePosts,
   applyPatch,
   loadPosts,
+  listActivity,
   upsertFetched,
   dataDir,
-  ROOT,
 } from '../lib/store.mjs';
 import { manualPost, normalizeRedditUrl } from '../lib/discover.mjs';
+import { loadWorkspaceSettings, saveWorkspaceSettings, validateWorkspacePatch } from '../lib/settings.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = resolve(HERE, '..');
@@ -67,6 +68,7 @@ const CONFIG_FIELDS = {
   competitors: isStrList,
   maxAgeDays: isInt(1, 365),
   minScoreForDraft: isInt(0, 100),
+  verified: (v) => typeof v === 'boolean',
 };
 const REPLY_STYLE_FIELDS = {
   tone: isStr(100),
@@ -207,7 +209,6 @@ function subredditList(slug, cfg) {
 
 // ---------- Workspace summary (Overview) ----------
 const OPEN_STATUSES = new Set(['new', 'pending']);
-const DEFAULT_HIGH_INTENT = 70;
 const TOP_LEADS = 8;
 
 function readJsonQuiet(path) {
@@ -218,10 +219,87 @@ function readJsonQuiet(path) {
   }
 }
 
-// Workspace-level settings may not exist yet (another ticket owns them); default 70.
-function highIntentThreshold() {
-  const t = readJsonQuiet(join(ROOT, 'config', 'workspace.json'))?.highIntentThreshold;
-  return Number.isInteger(t) && t >= 0 && t <= 100 ? t : DEFAULT_HIGH_INTENT;
+const highIntentThreshold = () => loadWorkspaceSettings().highIntentThreshold;
+
+// ---------- Workspace settings, config status, export ----------
+const PER_PRODUCT_SETTINGS = ['minScoreForDraft', 'maxAgeDays'];
+// Names only. Values are never read into a response or a log line.
+const SECRET_ENV = ['REDDIT_SESSION', 'BRAVE_API_KEY', 'GOOGLE_CSE_KEY', 'GOOGLE_CSE_ID'];
+
+function productSettings() {
+  return listProjects().flatMap((slug) => {
+    try {
+      const c = loadProject(slug);
+      return [
+        { slug, name: c.name || slug, minScoreForDraft: c.minScoreForDraft ?? 70, maxAgeDays: c.maxAgeDays ?? 7 },
+      ];
+    } catch {
+      return [];
+    }
+  });
+}
+
+// Validate the whole body before writing anything.
+function applyWorkspaceSettings(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw httpError(400, 'body must be a JSON object');
+  for (const k of Object.keys(body))
+    if (k !== 'workspace' && k !== 'products') throw httpError(400, `unknown field: ${k}`);
+  let ws = null;
+  if (body.workspace !== undefined) {
+    try {
+      ws = validateWorkspacePatch(body.workspace);
+    } catch (e) {
+      throw httpError(400, e.message);
+    }
+  }
+  const updates = [];
+  if (body.products !== undefined) {
+    const ps = body.products;
+    if (!ps || typeof ps !== 'object' || Array.isArray(ps)) throw httpError(400, 'products must be an object');
+    const known = new Set(listProjects());
+    for (const [slug, patch] of Object.entries(ps)) {
+      requireSlug(slug);
+      if (!known.has(slug)) throw httpError(404, `no such Product: ${slug}`);
+      if (!patch || typeof patch !== 'object' || Array.isArray(patch))
+        throw httpError(400, `products.${slug} must be an object`);
+      for (const k of Object.keys(patch))
+        if (!PER_PRODUCT_SETTINGS.includes(k)) throw httpError(400, `unknown Product setting: ${k}`);
+      updates.push([slug, validateConfigPatch(slug, patch)]);
+    }
+  }
+  if (ws) saveWorkspaceSettings(ws);
+  for (const [slug, patch] of updates) saveProject({ ...loadProject(slug), ...patch, slug });
+}
+
+function configStatus() {
+  return Object.fromEntries(SECRET_ENV.map((k) => [k, Boolean(process.env[k])]));
+}
+
+function workspaceExport() {
+  const products = listProjects().map((slug) => {
+    let config = null;
+    try {
+      config = loadProject(slug);
+    } catch {
+      /* broken config: export Leads anyway */
+    }
+    let activity = [];
+    try {
+      activity = listActivity(slug);
+    } catch {
+      /* unreadable */
+    }
+    return { slug, config, leads: loadPosts(slug).posts, activity };
+  });
+  const out = {
+    kind: 'reddit-leads-workspace',
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    workspace: loadWorkspaceSettings(),
+    products,
+  };
+  // Belt and braces: configs never hold secrets, but strip any secret-named key if one appears.
+  return JSON.parse(JSON.stringify(out, (k, v) => (SECRET_ENV.includes(k) ? undefined : v)));
 }
 
 const runTime = (e) => Date.parse(e?.endedAt || e?.startedAt || e?.at || '') || 0;
@@ -403,6 +481,21 @@ export function createApp({
       const t = q.get('threshold');
       if (t && (!/^\d{1,3}$/.test(t) || Number(t) > 100)) throw httpError(400, 'invalid threshold');
       return sendJson(res, 200, workspaceSummary({ product, threshold: t ? Number(t) : highIntentThreshold() }));
+    }
+    if (parts[1] === 'workspace' && parts[2] === 'settings' && parts.length === 3) {
+      if (m === 'PUT') applyWorkspaceSettings(await readJsonBody(req));
+      else if (m !== 'GET') throw httpError(405, 'method not allowed');
+      return sendJson(res, 200, { workspace: loadWorkspaceSettings(), products: productSettings() });
+    }
+    if (parts[1] === 'workspace' && parts[2] === 'config-status' && parts.length === 3) {
+      if (m !== 'GET') throw httpError(405, 'method not allowed');
+      return sendJson(res, 200, configStatus());
+    }
+    if (parts[1] === 'workspace' && parts[2] === 'export' && parts.length === 3) {
+      if (m !== 'GET') throw httpError(405, 'method not allowed');
+      const day = new Date().toISOString().slice(0, 10);
+      res.setHeader('content-disposition', `attachment; filename="reddit-leads-workspace-${day}.json"`);
+      return sendJson(res, 200, workspaceExport());
     }
     // /api/projects
     if (parts[1] === 'projects' && parts.length === 2) {

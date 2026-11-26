@@ -147,50 +147,6 @@
         </section>
 
         <!-- Product profile + reply style (legacy form) -->
-        <section id="page-profile" class="static-page" hidden>
-          <p class="product-note muted"></p>
-          <form id="settingsForm" class="panel-form">
-            <h2>Product</h2>
-            <div class="grid2">
-              <label>Name<input name="name" type="text" maxlength="200" /></label>
-              <label>URL<input name="url" type="url" maxlength="2000" /></label>
-            </div>
-            <label>Description<textarea name="description" rows="3"></textarea></label>
-            <div class="grid2">
-              <label>Max post age (days)<input name="maxAgeDays" type="number" min="1" max="365" /></label>
-              <label>Min score for draft<input name="minScoreForDraft" type="number" min="0" max="100" /></label>
-            </div>
-
-            <h2>Reply style</h2>
-            <div class="grid2">
-              <label>Tone<input name="rs.tone" type="text" maxlength="100" placeholder="helpful" /></label>
-              <label>Formality<input name="rs.formality" type="text" maxlength="100" placeholder="casual" /></label>
-              <label>Max characters<input name="rs.maxChars" type="number" min="50" max="10000" /></label>
-              <label
-                >Mention product
-                <select name="rs.mentionProduct">
-                  <option value="never">Never</option>
-                  <option value="when-relevant">When relevant</option>
-                  <option value="always">Always</option>
-                </select>
-              </label>
-              <label
-                >Call to action
-                <select name="rs.cta">
-                  <option value="none">None</option>
-                  <option value="soft">Soft</option>
-                </select>
-              </label>
-            </div>
-            <label class="check"
-              ><input name="rs.disclose" type="checkbox" /> Disclose affiliation when the product is named</label
-            >
-            <label class="check"><input name="rs.emojis" type="checkbox" /> Allow emojis</label>
-            <div class="form-foot">
-              <button class="btn primary" type="submit">Save</button><span class="save-msg" aria-live="polite"></span>
-            </div>
-          </form>
-        </section>
       </main>
     </div>
 
