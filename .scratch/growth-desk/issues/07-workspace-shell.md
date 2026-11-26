@@ -4,8 +4,8 @@
 
 **Blocked by:** None (can start immediately).
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Summary API tested (counts across Products)
-- [ ] Loopback and CSRF checks still pass
-- [ ] Light and dark both readable; works at 375 px
+- [x] Summary API tested (counts across Products)
+- [x] Loopback and CSRF checks still pass
+- [x] Light and dark both readable; works at 375 px
