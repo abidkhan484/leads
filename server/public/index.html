@@ -42,44 +42,59 @@
       </header>
       <main>
         <div id="view" class="view" aria-live="polite"></div>
-        <!-- Lead inbox (legacy Feed until ticket 08) -->
+        <!-- Lead inbox: every Product, or the one picked in the sidebar -->
         <section id="page-inbox" class="static-page" hidden>
-          <p class="product-note muted"></p>
-          <div class="counts" id="counts" aria-label="Posts per status"></div>
+          <div class="inbox-head">
+            <div class="tabs" role="tablist" aria-label="Lead inbox views">
+              <button class="tab" role="tab" data-tab="all" type="button">All</button>
+              <button class="tab" role="tab" data-tab="today" type="button">Today</button>
+              <button class="tab" role="tab" data-tab="best" type="button">Best</button>
+              <button class="tab" role="tab" data-tab="archived" type="button">Archived</button>
+            </div>
+            <div class="layout-switch" role="group" aria-label="Layout">
+              <button class="btn" data-layout="list" type="button">List</button>
+              <button class="btn" data-layout="cards" type="button">Cards</button>
+            </div>
+          </div>
 
           <div class="toolbar">
             <div class="filters">
-              <label class="f-score"
-                >Min score <output id="minScoreOut">0</output>
-                <input type="range" id="minScore" min="0" max="100" step="5" value="0" />
+              <label class="f-search"
+                >Search
+                <input type="search" id="inboxSearch" maxlength="200" placeholder="Title, text, community or author" />
+              </label>
+              <label
+                >Community
+                <select id="fCommunity">
+                  <option value="">Any</option>
+                </select>
+              </label>
+              <label
+                >Keyword
+                <select id="fKeyword">
+                  <option value="">Any</option>
+                </select>
               </label>
               <label
                 >Status
-                <select id="status">
-                  <option value="new,pending" selected>New + Pending</option>
+                <select id="fStatus">
+                  <option value="" selected>Any</option>
+                  <option value="new,pending">Open (new or pending)</option>
                   <option value="new">New</option>
                   <option value="pending">Pending</option>
                   <option value="replied">Replied</option>
                   <option value="rejected">Rejected</option>
                   <option value="archived">Archived</option>
-                  <option value="all">All</option>
+                  <option value="new,pending,replied,rejected,archived">Every status</option>
                 </select>
               </label>
               <label
-                >Subreddit
-                <select id="subreddit">
-                  <option value="">All</option>
-                </select>
+                >Comments at least
+                <input type="number" id="fComments" min="0" max="100000" step="1" placeholder="0" />
               </label>
-              <label
-                >Age
-                <select id="age">
-                  <option value="1">24 h</option>
-                  <option value="3">3 days</option>
-                  <option value="7">7 days</option>
-                  <option value="30">30 days</option>
-                  <option value="0" selected>Any</option>
-                </select>
+              <label class="f-score"
+                >Fit score at least <output id="minScoreOut">0</output>
+                <input type="range" id="minScore" min="0" max="100" step="5" value="0" />
               </label>
               <label
                 >Draft
@@ -95,10 +110,15 @@
               <button id="scoreBtn" class="btn">Score now</button>
             </div>
           </div>
+          <p class="product-note muted"></p>
 
           <details class="add-post">
-            <summary>Add a post by hand</summary>
+            <summary>Add a Lead by hand</summary>
             <form id="addForm" class="add-form">
+              <label
+                >Product
+                <select name="product" required></select>
+              </label>
               <label
                 >Reddit thread URL<input
                   name="url"
@@ -108,10 +128,10 @@
                   placeholder="https://www.reddit.com/r/shopify/comments/abc123/..."
               /></label>
               <label
-                >Post text <span class="muted">(optional: paste the post so scoring and drafts see all of it)</span>
+                >Thread text <span class="muted">(optional: paste the post so scoring and drafts see all of it)</span>
                 <textarea name="text" rows="4" maxlength="100000"></textarea>
               </label>
-              <div class="form-foot"><button class="btn primary" type="submit">Add post</button></div>
+              <div class="form-foot"><button class="btn primary" type="submit">Add Lead</button></div>
             </form>
           </details>
 
@@ -122,8 +142,11 @@
             <pre id="jobLog"></pre>
           </div>
 
-          <p class="hint">Keys: <kbd>j</kbd>/<kbd>k</kbd> move · <kbd>r</kbd> replied · <kbd>x</kbd> reject</p>
-          <div id="feed" class="feed" aria-live="polite"></div>
+          <p class="hint">
+            Keys: <kbd>j</kbd>/<kbd>k</kbd> move · <kbd>r</kbd> replied · <kbd>x</kbd> reject ·
+            <span id="inboxCount"></span>
+          </p>
+          <div id="feed" class="feed layout-list" aria-live="polite"></div>
         </section>
 
         <!-- Keywords & Communities (legacy form) -->
@@ -157,47 +180,65 @@
         <div class="card-head">
           <span class="badge"></span>
           <span class="sub"></span>
+          <span class="product-tag"></span>
           <span class="age muted"></span>
           <span
             class="snippet-badge"
-            title="Only the search-result snippet is known. Paste the full post text below for better scores and drafts."
+            title="Retrieval did not get the full thread. Check the thread yourself, or paste its text in the details."
             hidden
             >snippet only</span
           >
-          <span class="source muted"></span>
+          <span class="competitor-badge" hidden></span>
           <span class="status-pill"></span>
         </div>
         <h3 class="title"></h3>
+        <p class="preview muted"></p>
         <div class="kw"></div>
-        <p class="reason"></p>
-        <details class="body-wrap">
-          <summary class="body-summary">Post text</summary>
-          <textarea
-            class="body-edit"
-            rows="6"
-            maxlength="100000"
-            placeholder="Paste the full post text from the thread here."
-          ></textarea>
-          <div class="row"><button class="btn save-body" type="button">Save post text</button></div>
-        </details>
-        <label class="draft-label"
-          >Draft reply <span class="edited muted" hidden>edited</span>
-          <textarea class="draft" rows="4" placeholder="No draft yet. Write one or regenerate."></textarea>
-        </label>
         <div class="row">
-          <button class="btn copy">Copy</button>
-          <button class="btn regen">Regenerate draft</button>
-          <a class="btn open" target="_blank" rel="noopener noreferrer">Open thread ↗</a>
+          <button class="btn toggle-details" type="button" aria-expanded="false">Show details</button>
         </div>
-        <div class="row status-row">
-          <button class="btn st" data-status="pending">Pending</button>
-          <button class="btn st" data-status="replied">Replied</button>
-          <button class="btn st" data-status="rejected">Reject</button>
-          <button class="btn st" data-status="archived">Archive</button>
+        <div class="details" hidden>
+          <div class="fit">
+            <h4>Fit score</h4>
+            <div class="fit-bars"></div>
+            <p class="reason"></p>
+            <p class="summary"></p>
+          </div>
+          <h4 class="thread-title">Thread</h4>
+          <p class="body"></p>
+          <div class="comments"></div>
+          <details class="body-wrap">
+            <summary class="body-summary">Paste the thread text</summary>
+            <textarea
+              class="body-edit"
+              rows="6"
+              maxlength="100000"
+              placeholder="Paste the full post text from the thread here."
+            ></textarea>
+            <div class="row"><button class="btn save-body" type="button">Save thread text</button></div>
+          </details>
+          <label class="draft-label"
+            >Draft reply <span class="edited muted" hidden>edited</span>
+            <textarea class="draft" rows="5" placeholder="No draft yet. Write one or regenerate."></textarea>
+          </label>
+          <label class="review-check"
+            ><input type="checkbox" class="reviewed" /> I've read the thread and the community's rules</label
+          >
+          <div class="row">
+            <button class="btn copy" disabled title="Tick the review box first">Copy reply</button>
+            <button class="btn regen">Regenerate</button>
+            <a class="btn open" target="_blank" rel="noopener noreferrer">Open thread ↗</a>
+          </div>
+          <div class="row status-row">
+            <button class="btn st" data-status="pending">Pending</button>
+            <button class="btn st" data-status="replied">Replied</button>
+            <button class="btn st" data-status="rejected">Reject</button>
+            <button class="btn st" data-status="archived">Archive</button>
+          </div>
+          <label class="notes-label"
+            >Notes<input class="notes" type="text" maxlength="20000" placeholder="Private notes"
+          /></label>
         </div>
-        <label class="notes-label"
-          >Notes<input class="notes" type="text" maxlength="20000" placeholder="Private notes"
-        /></label>
       </article>
     </template>
   </body>
