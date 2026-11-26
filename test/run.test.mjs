@@ -75,9 +75,13 @@ function fakeClaude({ failScoreCall = 0, onCall } = {}) {
         JSON.stringify({
           results: ids.map((id) => ({
             id,
-            score: id === 't3_aaa' ? 92 : 55,
+            ...(id === 't3_aaa'
+              ? { relevance: 40, intent: 30, evidence: 2 }
+              : { relevance: 25, intent: 10, evidence: 0 }),
+            freshness: 0, // overridden: the post date is known (1h old = 20)
             category: 'seeking-recommendation',
             reason: `reason ${id}`,
+            summary: `summary ${id}`,
           })),
         }),
       );
@@ -286,4 +290,71 @@ test('products: "all" runs every Product, one Activity entry each', async () => 
   });
   assert.ok(res.length >= 2 && res.every((r) => r.ok));
   for (const s of [slug, other]) assert.equal(store.listActivity(s).at(-1).trigger, 'manual');
+});
+
+test('a Run stores fit, summary and mentions, and scores and drafts every Lead (no caps)', async () => {
+  store.saveProject({ ...store.loadProject(slug), competitors: ['Hextom'], minScoreForDraft: 50 });
+  // An old Lead scored before fit existed: still loads, is drafted and shows in the digest.
+  store.upsertFetched(slug, [
+    {
+      id: 't3_old',
+      subreddit: 'shopify',
+      title: 'Old lead',
+      body: '',
+      url: 'https://www.reddit.com/r/shopify/comments/old/x/',
+      createdUtc: nowSec() - 3600,
+    },
+  ]);
+  store.updatePosts(slug, (s) => {
+    s.posts.t3_old.intent = { score: 80, category: 'pain-point', reason: 'old', scoredAt: '2026-01-01T00:00:00Z' };
+  });
+  const claude = fakeClaude();
+  const res = await run({
+    products: slug,
+    source: 'reddit',
+    fetch: fakeFetch({ extra: 120 }),
+    claude,
+    clock: fakeClock(),
+    temp: cool,
+    ...quiet,
+  });
+  assert.equal(res[0].ok, true);
+  const posts = store.loadPosts(slug).posts;
+  assert.equal(Object.keys(posts).length, 123);
+  assert.equal(claude.calls.filter((c) => c === 'score').length, 13, '122 new Leads in batches of 10');
+  assert.ok(
+    Object.values(posts).every((p) => p.intent && p.draft),
+    'all scored and drafted',
+  );
+  const a = posts.t3_aaa;
+  assert.deepEqual(a.fit, { relevance: 40, intent: 30, freshness: 20, evidence: 2 });
+  assert.equal(a.intent.score, 92);
+  assert.equal(a.summary, 'summary t3_aaa');
+  assert.equal(posts.t3_old.fit, undefined);
+  assert.equal(store.listActivity(slug).at(-1).counts.drafted, 123);
+  const digest = readFileSync(res[0].digest, 'utf8');
+  assert.match(digest, /\[80\] Old lead/);
+});
+
+test('scoring detects competitor and Product mentions in code', async () => {
+  store.saveProject({ ...store.loadProject(slug), competitors: ['Hextom'] });
+  store.upsertFetched(slug, [
+    {
+      id: 't3_cmp',
+      subreddit: 'shopify',
+      title: 'Hextom any good?',
+      body: 'Hextomania',
+      url: 'https://www.reddit.com/r/shopify/comments/cmp/x/',
+      createdUtc: nowSec() - 3600,
+    },
+  ]);
+  store.updatePosts(slug, (s) => {
+    s.posts.t3_cmp.comments = [{ body: 'Demo is nice', score: 3 }]; // as Retrieval will store them
+  });
+  const { scorePending } = await import('../lib/run.mjs');
+  const claude = fakeClaude();
+  await scorePending(slug, store.loadProject(slug), { aiOpts: { runner: claude, cool: async () => {} } });
+  const p = store.loadPosts(slug).posts.t3_cmp;
+  assert.equal(p.competitor, 'Hextom');
+  assert.deepEqual(p.mentions, ['Demo', 'Hextom']);
 });

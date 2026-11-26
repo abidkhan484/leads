@@ -36,10 +36,10 @@ Commands:
   import <slug> <url|file> [--text "..."|--text-file F] [--title "..."]
                                     add Reddit thread URL(s) by hand (file: one URL per line);
                                     optional pasted post text for a single URL
-  score <slug> [--limit N]          score unscored posts 0-100 for buying intent (default 100)
+  score <slug> [--limit N]          score unscored posts 0-100 for buying intent (default: all)
   draft <slug> [--min N] [--limit N]
                                     draft replies for posts scoring >= N
-                                    (default: minScoreForDraft; limit default 10)
+                                    (default: minScoreForDraft; limit default: all)
   subreddits <slug>                 subreddit stats -> data/<slug>/subreddits.json
   daily [<slug>|--all] [--source ..] fetch -> score -> draft -> data/<slug>/digests/YYYY-MM-DD.md
   help                              this message
@@ -357,14 +357,14 @@ async function cmdImport(slug, target, flags, io) {
 
 async function cmdScore(slug, flags, io) {
   const cfg = store.loadProject(slug);
-  return pipeline.scorePending(slug, cfg, { limit: intFlag(flags, 'limit', 100), log: io.log, err: io.err });
+  return pipeline.scorePending(slug, cfg, { limit: intFlag(flags, 'limit', Infinity), log: io.log, err: io.err });
 }
 
 async function cmdDraft(slug, flags, io) {
   const cfg = store.loadProject(slug);
   const { drafted } = await pipeline.draftPending(slug, cfg, {
     min: intFlag(flags, 'min', cfg.minScoreForDraft),
-    limit: intFlag(flags, 'limit', 10),
+    limit: intFlag(flags, 'limit', Infinity),
     log: io.log,
     err: io.err,
   });

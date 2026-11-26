@@ -4,9 +4,9 @@
 
 **Blocked by:** 01
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Mocked Claude output stored as fit + summary; score = sum
-- [ ] Out-of-range or malformed parts are clamped/rejected
-- [ ] Competitor and mentions detected on whole words
-- [ ] Existing scored Leads still load and display
+- [x] Mocked Claude output stored as fit + summary; score = sum
+- [x] Out-of-range or malformed parts are clamped/rejected
+- [x] Competitor and mentions detected on whole words
+- [x] Existing scored Leads still load and display

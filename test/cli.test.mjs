@@ -73,7 +73,10 @@ const defaultFake = async ({ input }) => {
       JSON.stringify({
         results: ids.map((id) => ({
           id,
-          score: id === 't3_aaa' ? 92 : 55,
+          ...(id === 't3_aaa'
+            ? { relevance: 40, intent: 30, evidence: 2 }
+            : { relevance: 25, intent: 10, evidence: 0 }),
+          freshness: 0, // overridden: the post date is known (1h old = 20)
           category: 'seeking-recommendation',
           reason: `reason ${id}`,
         })),
