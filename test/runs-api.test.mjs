@@ -131,6 +131,48 @@ function call(method, path, body) {
   });
 }
 
+test('notifications: listed across Products newest first; mark one read, then all', async () => {
+  const note = (product, leadId, createdAt) => ({
+    id: `${product}:${leadId}`,
+    leadId,
+    product,
+    title: `T ${leadId}`,
+    score: 80,
+    createdAt,
+    read: false,
+  });
+  writeFileSync(
+    join(root, 'data', 'alpha', 'notifications.jsonl'),
+    [note('alpha', 't3_a1', '2026-11-20T09:00:00.000Z'), note('alpha', 't3_a2', '2026-11-22T09:00:00.000Z')]
+      .map((n) => JSON.stringify(n) + '\n')
+      .join(''),
+  );
+  writeFileSync(
+    join(root, 'data', 'beta', 'notifications.jsonl'),
+    JSON.stringify(note('beta', 't3_b1', '2026-11-21T09:00:00.000Z')) + '\n',
+  );
+  let r = await call('GET', '/api/notifications');
+  assert.equal(r.status, 200);
+  assert.deepEqual(
+    r.json.notifications.map((n) => n.id),
+    ['alpha:t3_a2', 'beta:t3_b1', 'alpha:t3_a1'],
+  );
+  assert.equal(r.json.unread, 3);
+
+  r = await call('POST', '/api/notifications/read', { id: 'beta:t3_b1' });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.unread, 2);
+  assert.equal(r.json.notifications.find((n) => n.id === 'beta:t3_b1').read, true);
+
+  assert.equal((await call('POST', '/api/notifications/read', { id: 'beta:nope' })).status, 404);
+  assert.equal((await call('POST', '/api/notifications/read', { id: 42 })).status, 400);
+
+  r = await call('POST', '/api/notifications/read-all', {});
+  assert.equal(r.status, 200);
+  assert.equal(r.json.unread, 0);
+  assert.equal((await call('GET', '/api/notifications')).json.unread, 0, 'persisted');
+});
+
 test('status is idle when no Run is going', async () => {
   const r = await call('GET', '/api/runs/status');
   assert.equal(r.status, 200);

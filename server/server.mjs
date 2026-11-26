@@ -18,6 +18,8 @@ import {
   applyPatch,
   loadPosts,
   listActivity,
+  listNotifications,
+  markNotificationsRead,
   upsertFetched,
   dataDir,
 } from '../lib/store.mjs';
@@ -188,6 +190,35 @@ function readJsonBody(req) {
       }
     });
   });
+}
+
+function allNotifications() {
+  const all = listProjects().flatMap((slug) => listNotifications(slug));
+  all.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+  return { notifications: all, unread: all.filter((n) => !n.read).length };
+}
+
+async function notificationRoutes(req, res, parts) {
+  const m = req.method;
+  if (parts.length === 2) {
+    if (m !== 'GET') throw httpError(405, 'method not allowed');
+    return sendJson(res, 200, allNotifications());
+  }
+  if (parts.length === 3 && parts[2] === 'read-all') {
+    if (m !== 'POST') throw httpError(405, 'method not allowed');
+    for (const slug of listProjects()) markNotificationsRead(slug);
+    return sendJson(res, 200, allNotifications());
+  }
+  if (parts.length === 3 && parts[2] === 'read') {
+    if (m !== 'POST') throw httpError(405, 'method not allowed');
+    const { id } = (await readJsonBody(req)) || {};
+    if (typeof id !== 'string' || id.length > 300 || !id.includes(':')) throw httpError(400, 'invalid id');
+    const slug = requireSlug(id.slice(0, id.indexOf(':')));
+    if (!markNotificationsRead(slug, id) && !listNotifications(slug).some((n) => n.id === id))
+      throw httpError(404, 'no such notification');
+    return sendJson(res, 200, allNotifications());
+  }
+  throw httpError(404, 'not found');
 }
 
 function requireSlug(slug) {
@@ -611,6 +642,8 @@ export function createApp({
   async function api(req, res, parts, url) {
     const m = req.method;
     if (await handleRunRoutes(runControl, req, res, parts, url, { sendJson, readJsonBody })) return;
+    // /api/notifications (GET: every Product, newest first), .../read {id}, .../read-all
+    if (parts[1] === 'notifications') return notificationRoutes(req, res, parts);
     // /api/workspace/summary
     if (parts[1] === 'workspace' && parts[2] === 'summary' && parts.length === 3) {
       if (m !== 'GET') throw httpError(405, 'method not allowed');

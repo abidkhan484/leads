@@ -497,3 +497,27 @@ test('an interrupted Discovery resumes without re-running the queries it finishe
   assert.equal(act.at(-1).resumed, true);
   assert.equal(act.at(-1).counts.added, 2, 'counts carried over from before the interruption');
 });
+
+test('a Run notifies only new Leads at or above highIntentThreshold, never twice', async () => {
+  const opts = { products: slug, source: 'reddit', claude: fakeClaude(), clock: fakeClock(), temp: cool, ...quiet };
+  await run({ ...opts, fetch: fakeFetch() });
+  let notes = store.listNotifications(slug);
+  assert.equal(notes.length, 1, 'only t3_aaa (92) is at or above 70; t3_bbb is not');
+  const { leadId, product, score, read, title } = notes[0];
+  assert.deepEqual(
+    { leadId, product, score, read, title },
+    { leadId: 't3_aaa', product: slug, score: 92, read: false, title: 'Best announcement bar app?' },
+  );
+  assert.ok(notes[0].id && notes[0].createdAt);
+  assert.ok(store.loadPosts(slug).posts.t3_aaa.notifiedAt);
+  assert.equal(store.listActivity(slug)[0].counts.notified, 1);
+
+  // Clear the score so the next Run re-scores t3_aaa: it must not notify again.
+  store.updatePosts(slug, (s) => {
+    s.posts.t3_aaa.intent = null;
+  });
+  await run({ ...opts, fetch: fakeFetch() });
+  assert.equal(store.loadPosts(slug).posts.t3_aaa.intent.score, 92, 're-scored');
+  notes = store.listNotifications(slug);
+  assert.equal(notes.length, 1, 'no duplicate notification across Runs');
+});

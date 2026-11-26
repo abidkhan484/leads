@@ -4,7 +4,7 @@
 
 **Blocked by:** 06, 10
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Only new Leads over threshold notify; no duplicates across Runs
-- [ ] Mark-read API tested
+- [x] Only new Leads over threshold notify; no duplicates across Runs
+- [x] Mark-read API tested

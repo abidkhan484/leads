@@ -10,6 +10,7 @@ import { renderCommunities } from './js/pages/communities.js';
 import { placeholder } from './js/pages/placeholder.js';
 import { renderActivity } from './js/pages/activity.js';
 import { initRunBar } from './js/runbar.js';
+import { initBell } from './js/bell.js';
 
 registerPage('overview', { title: 'Overview', render: renderOverview });
 registerPage('inbox', { title: 'Lead inbox', render: renderInbox });
@@ -51,6 +52,7 @@ async function init() {
   }
   renderProductNav();
   initRunBar();
+  initBell();
   await startRouter().catch((e) => toast(e.message, true));
 }
 
