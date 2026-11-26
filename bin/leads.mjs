@@ -11,6 +11,7 @@ import * as exporter from '../lib/export.mjs';
 import * as retrievalLib from '../lib/retrieval.mjs';
 import * as pipeline from '../lib/run.mjs';
 import { schedule } from '../lib/schedule.mjs';
+import { normalizeKeywords, keywordPhrases } from '../lib/keywords.mjs';
 
 export { renderDigest, localDate } from '../lib/run.mjs';
 
@@ -47,6 +48,8 @@ Commands:
   draft <slug> [--min N] [--limit N]
                                     draft replies for posts scoring >= N
                                     (default: minScoreForDraft; limit default: all)
+  suggest <slug>                    Ask Claude for more keywords and search queries; saved as
+                                    suggestions on the Keywords page (nothing is enabled)
   subreddits <slug>                 subreddit stats -> data/<slug>/subreddits.json
   daily [<slug>|--all] [--source S] [--max-queries N] [--trigger manual|daily]
                                     one Run: Discovery -> score -> draft ->
@@ -179,7 +182,13 @@ export function mergeAnalysis(cfg, a) {
   } else if (a.description && a.description !== cfg.description) {
     changes.push(`description: kept yours (suggestion: ${a.description})`);
   }
-  for (const f of ['keywords', 'subreddits', 'competitors', 'negativeKeywords']) {
+  // Keywords from brand analysis are seed keywords; the user's own stay as they are.
+  const mine = normalizeKeywords(cfg.keywords || []);
+  const have = new Set(mine.map((k) => k.phrase.toLowerCase()));
+  const seeds = normalizeKeywords(a.keywords || [], 'seed').filter((k) => !have.has(k.phrase.toLowerCase()));
+  next.keywords = [...mine, ...seeds.map((k) => ({ ...k, origin: 'seed' }))];
+  if (seeds.length) changes.push(`keywords: + ${seeds.map((k) => k.phrase).join(', ')}`);
+  for (const f of ['subreddits', 'competitors', 'negativeKeywords']) {
     const { merged, added } = mergeList(cfg[f] || [], a[f] || []);
     next[f] = merged;
     if (added.length) changes.push(`${f}: + ${added.join(', ')}`);
@@ -409,6 +418,29 @@ async function cmdDraft(slug, flags, io) {
   return drafted;
 }
 
+// suggest: one claude call; results are stored as keywordSuggestions for the Keywords page.
+async function cmdSuggest(slug, io) {
+  const cfg = store.loadProject(slug);
+  const leads = Object.values(store.loadPosts(slug).posts)
+    .filter((p) => p.status !== 'rejected')
+    .sort((a, b) => (b.intent?.score ?? -1) - (a.intent?.score ?? -1));
+  io.log(`Asking claude for keyword suggestions for ${slug} ...`);
+  const s = await ai.suggestKeywords(cfg, leads, { log: io.err });
+  const known = new Set(keywordPhrases(cfg.keywords, { all: true }).map((k) => k.toLowerCase()));
+  const knownQ = new Set((cfg.intentQueries || []).map((q) => String(q?.query ?? q).toLowerCase()));
+  const keywordSuggestions = {
+    keywords: s.keywords.filter((k) => !known.has(k.phrase.toLowerCase())),
+    intentQueries: s.intentQueries.filter((q) => !knownQ.has(q.query.toLowerCase())),
+    generatedAt: new Date().toISOString(),
+  };
+  // re-read just before writing so edits made while claude ran are kept
+  store.saveProject({ ...store.loadProject(slug), keywordSuggestions });
+  io.log(
+    `Suggested ${keywordSuggestions.keywords.length} keywords, ${keywordSuggestions.intentQueries.length} search queries.`,
+  );
+  return keywordSuggestions;
+}
+
 async function cmdSubreddits(slug, io) {
   const cfg = store.loadProject(slug);
   if (!cfg.subreddits.length) throw new Error(`project ${slug} has no subreddits`);
@@ -490,6 +522,9 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       break;
     case 'draft':
       await cmdDraft(needSlug(pos, cmd), flags, io);
+      break;
+    case 'suggest':
+      await cmdSuggest(needSlug(pos, cmd), io);
       break;
     case 'subreddits':
       await cmdSubreddits(needSlug(pos, cmd), io);

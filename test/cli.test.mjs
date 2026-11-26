@@ -109,7 +109,10 @@ test('mergeAnalysis keeps user entries and description, reports additions', () =
     },
   );
   assert.equal(cfg.description, 'Mine');
-  assert.deepEqual(cfg.keywords, ['existing kw', 'new kw']);
+  assert.deepEqual(cfg.keywords, [
+    { phrase: 'existing kw', enabled: true, origin: 'manual' },
+    { phrase: 'new kw', enabled: true, origin: 'seed' },
+  ]);
   assert.deepEqual(cfg.subreddits, ['shopify']);
   assert.ok(changes.some((c) => c.startsWith('keywords: + new kw')));
 });
@@ -135,7 +138,10 @@ test('init -> analyze merges brand analysis into config', async () => {
     const { io, out } = makeIo();
     await main(['analyze', 'pre'], io);
     const pre = store.loadProject('pre');
-    assert.deepEqual(pre.keywords, ['existing kw', 'announcement bar app']);
+    assert.deepEqual(pre.keywords, [
+      { phrase: 'existing kw', enabled: true, origin: 'manual' },
+      { phrase: 'announcement bar app', enabled: true, origin: 'seed' },
+    ]);
     assert.ok(out.some((l) => /keywords: \+ announcement bar app/.test(l)));
 
     await main(['init', 'demo', 'https://www.example.com'], makeIo().io);

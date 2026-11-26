@@ -4,9 +4,9 @@
 
 **Blocked by:** 02, 07
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Migration of string keywords tested
-- [ ] Toggle respected by Discovery
-- [ ] Local suggestions and preview counts tested
-- [ ] Ask Claude job tested with mocked Claude
+- [x] Migration of string keywords tested
+- [x] Toggle respected by Discovery
+- [x] Local suggestions and preview counts tested
+- [x] Ask Claude job tested with mocked Claude

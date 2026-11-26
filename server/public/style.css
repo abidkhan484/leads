@@ -1098,3 +1098,38 @@ a:focus-visible {
     margin-left: 40px;
   }
 }
+
+/* Keywords page */
+.kw-list {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.kw-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.kw-row.off .kw-phrase {
+  opacity: 0.55;
+  text-decoration: line-through;
+}
+.kw-row .kw-phrase {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+.kw-add {
+  display: flex;
+  gap: 8px;
+}
+.kw-add input {
+  flex: 1;
+}
+.panel textarea {
+  width: 100%;
+  box-sizing: border-box;
+}

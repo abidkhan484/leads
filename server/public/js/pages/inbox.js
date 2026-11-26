@@ -1,6 +1,5 @@
 // Lead inbox: Leads from every Product (or the one picked in the sidebar), ranked by Fit
-// score, with tabs, search, filter chips and in-place details. Also hosts the legacy
-// Keywords form (a later ticket replaces it).
+// score, with tabs, search, filter chips and in-place details.
 import {
   $,
   $$,
@@ -25,8 +24,6 @@ const state = {
   layout: 'list',
   open: new Set(), // keys of Leads whose details are shown
   jobTimer: null,
-  slug: null, // Keywords form Product
-  cfg: null,
 };
 const key = (lead) => `${lead.product}/${lead.id}`;
 const leadPath = (lead) => `${productPath(lead.product)}/posts/${encodeURIComponent(lead.id)}`;
@@ -494,58 +491,6 @@ function initAddForm() {
   });
 }
 
-// ---------- legacy Keywords form ----------
-const lines = (v) => (v || []).join('\n');
-const fromLines = (s) =>
-  s
-    .split('\n')
-    .map((x) => x.trim())
-    .filter(Boolean);
-
-async function useProduct(slug, { reload = false } = {}) {
-  if (!slug) return false;
-  if (slug === state.slug && state.cfg && !reload) return true;
-  state.slug = slug;
-  state.cfg = await api(productPath(slug));
-  fillForms();
-  return true;
-}
-
-function fillForms() {
-  const kw = $('#kwForm');
-  for (const k of ['keywords', 'negativeKeywords', 'subreddits', 'competitors'])
-    kw.elements[k].value = lines(state.cfg[k]);
-}
-
-async function saveConfig(form, patch) {
-  const msg = $('.save-msg', form);
-  msg.textContent = 'Saving…';
-  try {
-    state.cfg = await api(productPath(state.slug), { method: 'PUT', body: patch });
-    fillForms();
-    msg.textContent = 'Saved';
-    setTimeout(() => {
-      msg.textContent = '';
-    }, 2000);
-  } catch (e) {
-    msg.textContent = '';
-    toast(`Save failed: ${e.message}`, true);
-  }
-}
-
-function initForms() {
-  $('#kwForm').addEventListener('submit', (e) => {
-    e.preventDefault();
-    const f = e.currentTarget.elements;
-    saveConfig(
-      e.currentTarget,
-      Object.fromEntries(
-        ['keywords', 'negativeKeywords', 'subreddits', 'competitors'].map((k) => [k, fromLines(f[k].value)]),
-      ),
-    );
-  });
-}
-
 // ---------- pages ----------
 let initialised = false;
 function initOnce() {
@@ -582,7 +527,6 @@ function initOnce() {
     $('#job').hidden = true;
   });
   document.addEventListener('keydown', onKey);
-  initForms();
   initAddForm();
   api('/api/jobs')
     .then((d) => {
@@ -616,15 +560,4 @@ export async function renderInbox(view, params = {}) {
   renderTabs();
   await loadLeads();
   return 'page-inbox';
-}
-
-// Reload so edits made on the Product profile page (competitors) aren't overwritten.
-export async function renderKeywords(view) {
-  initOnce();
-  if (!(await useProduct(activeSlug(), { reload: true }))) {
-    view.append(emptyMsg(NO_PRODUCTS));
-    return null;
-  }
-  $('#page-keywords .product-note').textContent = `Product: ${state.cfg.name || state.slug}`;
-  return 'page-keywords';
 }
