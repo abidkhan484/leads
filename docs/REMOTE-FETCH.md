@@ -60,6 +60,29 @@ through. Don't run it again from there.
 
 On Windows, `node bin\leads.mjs ...` works too.
 
+### Optional: Retrieval on the other machine
+
+If `REDDIT_SESSION` (your logged-in `reddit_session` cookie) is set in the environment,
+`fetch --export` also runs **Retrieval**: it reads each found thread's full post and top
+comments with read-only GETs, at least 3 seconds apart. Add `--retrieve` to ask for it
+explicitly. No `claude` is needed, because scoring is skipped. Retrieval stops for the run at
+the first refusal (401, 403, 429, a login redirect or a challenge page); the export then keeps
+the snippets for the rest, and the Pi retries them in its next Run.
+
+```
+REDDIT_SESSION=... node bin/leads.mjs fetch flexibar --export data/exports/flexibar.json --no-store
+```
+
+(or put it in `.env` on that machine and run `node --env-file-if-exists=.env bin/leads.mjs ...`).
+
+### Export format
+
+Exports are `reddit-leads-export/2`. Each post has the fetch fields (id, subreddit, title,
+body, author, url, createdUtc, numComments, redditScore, matchedKeywords, source,
+fetchedAt) and, when present, `comments[]`, `retrieval` (`{status, at}`), `removed`,
+`stickied`, `sources[]`, `fit`, `summary`, `competitor` and `mentions`. Files in the older
+`reddit-leads-export/1` format (fetch fields only) still import.
+
 ## 5. Bring the file back to the Pi and import it
 
 Copy `flexibar.json` to the Pi (USB, shared folder, or `scp data/exports/flexibar.json polymath@<pi-address>:projects/reddit-leads/data/exports/`). Then, on the Pi:
@@ -73,7 +96,9 @@ node bin/leads.mjs draft flexibar
 Or open the dashboard (`node --env-file-if-exists=.env server/server.mjs`) and score from
 there. The import checks every post in the file, and it rejects the whole file if any post
 is malformed. It adds new posts and refreshes the ones you already have, but it never changes
-scores, drafts, status or notes. You can import the same file twice without harm. Use
+scores, drafts, status, notes or a body you pasted. A fully retrieved post in the file
+upgrades a snippet-only Lead (full body and comments); a snippet never replaces a retrieved
+body. `fit`, `summary`, `competitor` and `mentions` only fill Leads that have none yet. You can import the same file twice without harm. Use
 `--project <slug>` to import into a project with a different name.
 
 ## Optional: run it on a schedule
