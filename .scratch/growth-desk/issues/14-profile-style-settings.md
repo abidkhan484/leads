@@ -4,8 +4,8 @@
 
 **Blocked by:** 07
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Settings persisted and validated
-- [ ] Config status never leaks values
-- [ ] Export tested
+- [x] Settings persisted and validated
+- [x] Config status never leaks values
+- [x] Export tested

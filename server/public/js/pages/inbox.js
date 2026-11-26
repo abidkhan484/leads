@@ -1,5 +1,5 @@
-// Lead inbox (temporary): the original single-Product Feed, plus the legacy Keywords and
-// Product profile forms. Ticket 08 replaces the inbox; later tickets replace the forms.
+// Lead inbox (temporary): the original single-Product Feed, plus the legacy Keywords form.
+// Ticket 08 replaces the inbox; a later ticket replaces the form.
 import {
   $,
   $$,
@@ -427,20 +427,6 @@ function fillForms() {
   const c = state.cfg;
   const kw = $('#kwForm');
   for (const k of ['keywords', 'negativeKeywords', 'subreddits', 'competitors']) kw.elements[k].value = lines(c[k]);
-  const f = $('#settingsForm');
-  f.elements.name.value = c.name || '';
-  f.elements.url.value = c.url || '';
-  f.elements.description.value = c.description || '';
-  f.elements.maxAgeDays.value = c.maxAgeDays ?? 7;
-  f.elements.minScoreForDraft.value = c.minScoreForDraft ?? 70;
-  const rs = c.replyStyle || {};
-  f.elements['rs.tone'].value = rs.tone || '';
-  f.elements['rs.formality'].value = rs.formality || '';
-  f.elements['rs.maxChars'].value = rs.maxChars ?? 400;
-  f.elements['rs.mentionProduct'].value = rs.mentionProduct || 'when-relevant';
-  f.elements['rs.cta'].value = rs.cta || 'none';
-  f.elements['rs.disclose'].checked = rs.disclose !== false;
-  f.elements['rs.emojis'].checked = !!rs.emojis;
 }
 
 async function saveConfig(form, patch) {
@@ -470,26 +456,6 @@ function initForms() {
         ['keywords', 'negativeKeywords', 'subreddits', 'competitors'].map((k) => [k, fromLines(el[k].value)]),
       ),
     );
-  });
-  $('#settingsForm').addEventListener('submit', (e) => {
-    e.preventDefault();
-    const el = e.currentTarget.elements;
-    saveConfig(e.currentTarget, {
-      name: el.name.value.trim(),
-      url: el.url.value.trim(),
-      description: el.description.value.trim(),
-      maxAgeDays: Number(el.maxAgeDays.value),
-      minScoreForDraft: Number(el.minScoreForDraft.value),
-      replyStyle: {
-        tone: el['rs.tone'].value.trim() || 'helpful',
-        formality: el['rs.formality'].value.trim() || 'casual',
-        maxChars: Number(el['rs.maxChars'].value),
-        mentionProduct: el['rs.mentionProduct'].value,
-        cta: el['rs.cta'].value,
-        disclose: el['rs.disclose'].checked,
-        emojis: el['rs.emojis'].checked,
-      },
-    });
   });
 }
 
@@ -521,9 +487,9 @@ function initOnce() {
 
 const NO_PRODUCTS = 'No Products yet. Create one with: node bin/leads.mjs init <slug> <url>';
 
-async function legacyPage(view, sectionId) {
+async function legacyPage(view, sectionId, opts) {
   initOnce();
-  if (!(await useProduct(activeSlug()))) {
+  if (!(await useProduct(activeSlug(), opts))) {
     view.append(emptyMsg(NO_PRODUCTS));
     return null;
   }
@@ -546,5 +512,5 @@ export async function renderInbox(view, params) {
   return section;
 }
 
-export const renderKeywords = (view) => legacyPage(view, 'page-keywords');
-export const renderProfile = (view) => legacyPage(view, 'page-profile');
+// Reload so edits made on the Product profile page (competitors) aren't overwritten.
+export const renderKeywords = (view) => legacyPage(view, 'page-keywords', { reload: true });

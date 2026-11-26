@@ -4,7 +4,8 @@
 import { $, el, state, loadProducts, toast } from './js/core.js';
 import { registerPage, startRouter, href } from './js/router.js';
 import { renderOverview } from './js/pages/overview.js';
-import { renderInbox, renderKeywords, renderProfile } from './js/pages/inbox.js';
+import { renderInbox, renderKeywords } from './js/pages/inbox.js';
+import { renderProfile, renderStyle, renderSettings } from './js/pages/settings.js';
 import { placeholder } from './js/pages/placeholder.js';
 
 registerPage('overview', { title: 'Overview', render: renderOverview });
@@ -18,11 +19,8 @@ registerPage('communities', {
 });
 registerPage('keywords', { title: 'Keywords', render: renderKeywords });
 registerPage('profile', { title: 'Product profile', render: renderProfile });
-registerPage('style', {
-  title: 'Writing style',
-  render: placeholder('A Writing style page is coming soon. Reply style is on the Product profile page for now.'),
-});
-registerPage('settings', { title: 'Settings', render: placeholder('Workspace settings are coming soon.') });
+registerPage('style', { title: 'Writing style', render: renderStyle });
+registerPage('settings', { title: 'Settings', render: renderSettings });
 
 function renderProductNav() {
   const list = $('#productNav');
