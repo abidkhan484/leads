@@ -175,8 +175,12 @@ body {
   margin: 0;
   font-size: 16px;
   font-weight: 600;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.nav-toggle {
+.btn.nav-toggle {
   display: none;
 }
 
@@ -306,7 +310,7 @@ main {
   .overview-grid {
     grid-template-columns: 1fr;
   }
-  .nav-toggle {
+  .btn.nav-toggle {
     display: inline-flex;
   }
   .sidebar {
@@ -880,8 +884,10 @@ a:focus-visible {
   align-items: center;
   gap: 10px;
   min-width: 0;
+  flex-shrink: 0;
 }
 .run-progress {
+  max-width: 30vw;
   font-size: 13px;
   color: var(--muted);
   overflow: hidden;
