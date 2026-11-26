@@ -8,6 +8,9 @@ import * as reddit from '../lib/reddit.mjs';
 import * as ai from '../lib/ai.mjs';
 import * as discover from '../lib/discover.mjs';
 import * as exporter from '../lib/export.mjs';
+import * as pipeline from '../lib/run.mjs';
+
+export { renderDigest, localDate } from '../lib/run.mjs';
 
 const USAGE = `reddit-leads: find Reddit posts with buying intent for your product (read-only).
 
@@ -213,9 +216,7 @@ export function pickSource(flags = {}, env = process.env) {
   return env.REDDIT_CLIENT_ID && env.REDDIT_CLIENT_SECRET ? 'reddit' : 'websearch';
 }
 
-const BLOCKED_HELP =
-  'Reddit is refusing this network. Do not retry from here (no proxies, no other headers):\n' +
-  '  run "node bin/leads.mjs probe" on another network, see docs/REMOTE-FETCH.md.';
+const { BLOCKED_HELP } = pipeline;
 
 // Atomic write (temp file + rename) so a half-written export is never left behind.
 function writeFileAtomic(file, text) {
@@ -356,71 +357,18 @@ async function cmdImport(slug, target, flags, io) {
 
 async function cmdScore(slug, flags, io) {
   const cfg = store.loadProject(slug);
-  const limit = intFlag(flags, 'limit', 100);
-  const todo = store
-    .queryPosts(slug, { scored: false, sort: 'new' })
-    .filter((p) => p.status !== 'rejected' && p.status !== 'archived')
-    .slice(0, limit);
-  if (!todo.length) {
-    io.log('Nothing to score.');
-    return [];
-  }
-  io.log(`Scoring ${todo.length} post(s) in batches of ${ai.BATCH_SIZE} ...`);
-  const scoredAt = () => new Date().toISOString();
-  const res = await ai.scorePosts(cfg, todo, {
-    log: io.err,
-    onBatch: (batch) => {
-      // one locked read-modify-write per batch (dashboard edits made meanwhile are kept)
-      store.updatePosts(slug, (s) => {
-        const at = scoredAt();
-        for (const r of batch)
-          if (s.posts[r.id])
-            s.posts[r.id].intent = { score: r.score, category: r.category, reason: r.reason, scoredAt: at };
-      });
-      io.log(`  scored ${batch.length}`);
-    },
-  });
-  const hot = res.filter((r) => r.score >= cfg.minScoreForDraft).length;
-  io.log(`Scored ${res.length}/${todo.length}; ${hot} at or above ${cfg.minScoreForDraft}.`);
-  return res;
+  return pipeline.scorePending(slug, cfg, { limit: intFlag(flags, 'limit', 100), log: io.log, err: io.err });
 }
 
 async function cmdDraft(slug, flags, io) {
   const cfg = store.loadProject(slug);
-  const min = intFlag(flags, 'min', cfg.minScoreForDraft);
-  const limit = intFlag(flags, 'limit', 10);
-  const todo = store
-    .queryPosts(slug, { minScore: min, hasDraft: false, sort: 'score' })
-    .filter((p) => p.status === 'new' || p.status === 'pending')
-    .slice(0, limit);
-  if (!todo.length) {
-    io.log(`No undrafted posts scoring >= ${min}.`);
-    return 0;
-  }
-  io.log(`Drafting ${todo.length} repl${todo.length === 1 ? 'y' : 'ies'} ...`);
-  let n = 0;
-  for (const p of todo) {
-    try {
-      const { text } = await ai.draftReply(cfg, p, { log: io.err });
-      // Locked write; never overwrite a draft the user typed in the dashboard meanwhile.
-      const wrote = store.updatePosts(slug, (s) => {
-        const cur = s.posts[p.id];
-        if (!cur || cur.draft) return false;
-        cur.draft = { text, generatedAt: new Date().toISOString(), edited: false };
-        return true;
-      });
-      if (!wrote) {
-        io.log(`  skipped ${p.id}: a draft was added meanwhile`);
-        continue;
-      }
-      n++;
-      io.log(`  [${p.intent.score}] ${String(p.title ?? '').slice(0, 70)}`);
-    } catch (e) {
-      io.err(`  draft failed for ${p.id}: ${e.message}`);
-    }
-  }
-  io.log(`Drafted ${n}/${todo.length}.`);
-  return n;
+  const { drafted } = await pipeline.draftPending(slug, cfg, {
+    min: intFlag(flags, 'min', cfg.minScoreForDraft),
+    limit: intFlag(flags, 'limit', 10),
+    log: io.log,
+    err: io.err,
+  });
+  return drafted;
 }
 
 async function cmdSubreddits(slug, io) {
@@ -452,91 +400,20 @@ async function cmdSubreddits(slug, io) {
   return r;
 }
 
-export function renderDigest(cfg, posts, { date, stats = {} } = {}) {
-  const lines = [`# ${cfg.name}: Reddit leads ${date}`, ''];
-  if (Object.keys(stats).length)
-    lines.push(
-      Object.entries(stats)
-        .map(([k, v]) => `${k}: ${v}`)
-        .join(' · '),
-      '',
-    );
-  if (!posts.length) lines.push('_No scored leads yet._');
-  for (const [i, p] of posts.entries()) {
-    const age = p.createdUtc
-      ? `${Math.max(0, Math.round((Date.now() / 1000 - p.createdUtc) / 3600))}h ago`
-      : 'date unknown';
-    lines.push(
-      `## ${i + 1}. [${p.intent.score}] ${String(p.title ?? '')
-        .replace(/\s+/g, ' ')
-        .trim()}`,
-      '',
-    );
-    const meta = [
-      `r/${p.subreddit}`,
-      p.intent.category,
-      age,
-      p.numComments != null ? `${p.numComments} comments` : null,
-      p.source === 'websearch' && !p.bodyEdited ? 'snippet only' : null,
-      `status: ${p.status}`,
-    ];
-    lines.push(meta.filter(Boolean).join(' · '));
-    lines.push(`Link: ${p.url}`);
-    if (p.matchedKeywords?.length) lines.push(`Keywords: ${p.matchedKeywords.join(', ')}`);
-    lines.push('', `**Why:** ${p.intent.reason || '-'}`, '');
-    if (p.draft?.text)
-      lines.push(
-        '**Draft reply** (review, then post by hand):',
-        '',
-        ...p.draft.text.split('\n').map((l) => `> ${l}`),
-        '',
-      );
-    else lines.push('_No draft (below draft threshold or not drafted yet)._', '');
-  }
-  return lines.join('\n') + '\n';
-}
-
-// YYYY-MM-DD in the machine's local time zone (digest file names).
-export function localDate(d = new Date()) {
-  const pad = (n) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-}
-
-async function dailyOne(slug, flags, io) {
-  const cfg = store.loadProject(slug);
-  io.log(`== ${slug} ==`);
-  const f = await cmdFetch(slug, flags, io);
-  const scored = await cmdScore(slug, {}, io);
-  const drafted = await cmdDraft(slug, {}, io);
-  const top = store
-    .queryPosts(slug, { scored: true, minScore: 40, sinceDays: cfg.maxAgeDays, sort: 'score' })
-    .filter((p) => p.status === 'new' || p.status === 'pending')
-    .slice(0, 20);
-  const date = localDate();
-  const dir = join(store.dataDir(slug), 'digests');
-  mkdirSync(dir, { recursive: true });
-  const file = join(dir, `${date}.md`);
-  writeFileSync(
-    file,
-    renderDigest(cfg, top, { date, stats: { 'new posts': f.added, scored: scored.length, drafted } }),
-  );
-  io.log(`Digest: ${file}`);
-  return file;
-}
-
+// daily: one Run (Discovery -> scoring -> drafting -> digest) through the Run pipeline.
 async function cmdDaily(pos, flags, io) {
-  const slugs = flags.all ? store.listProjects() : [needSlug(pos, 'daily')];
-  if (!slugs.length) throw new Error('no projects; run "init <slug> <url>" first');
-  const failed = [];
-  for (const slug of slugs) {
-    try {
-      await dailyOne(slug, flags, io);
-    } catch (e) {
-      if (slugs.length === 1) throw e;
-      failed.push(slug);
-      io.err(`daily ${slug} failed: ${e.message}`);
-    }
-  }
+  const products = flags.all ? 'all' : needSlug(pos, 'daily');
+  const results = await pipeline.run({
+    products,
+    trigger: 'daily',
+    source: pickSource(flags),
+    maxQueries: intFlag(flags, 'max-queries', discover.DEFAULT_MAX_QUERIES),
+    client: io.client,
+    ...(io.fetch ? { fetch: io.fetch } : {}),
+    log: io.log,
+    err: io.err,
+  });
+  const failed = results.filter((r) => !r.ok).map((r) => r.slug);
   if (failed.length) throw new Error(`daily failed for: ${failed.join(', ')}`);
 }
 
