@@ -475,7 +475,7 @@ function workspaceSummary({ product = null, threshold }) {
 }
 
 // ---------- Lead inbox (ticket 08) ----------
-//   GET /api/leads?product&tab&q&community&keyword&status&minComments&minScore&minRedditScore&drafted
+//   GET /api/leads?product&view&mention&tab&q&community&keyword&status&minComments&minScore&minRedditScore&drafted
 //   PUT /api/projects/:slug/posts/:id/review  { reviewed: boolean }  -> sets/clears reviewedAt
 // Returns undefined when the route is not an inbox route.
 async function inboxApi(req, res, parts, url) {

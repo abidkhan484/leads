@@ -33,14 +33,33 @@ const draft = { text: 'hi', generatedAt: iso(1), edited: false };
 
 const alpha = {
   t3_a1: lead('t3_a1', { intent: score(95), draft, matchedKeywords: ['upsell app'], numComments: 12 }),
-  t3_a2: lead('t3_a2', { intent: score(40), subreddit: 'ecommerce', fetchedAt: iso(72), author: 'zed' }),
-  t3_a3: lead('t3_a3', { intent: score(88), status: 'replied', fetchedAt: iso(1) }),
+  t3_a2: lead('t3_a2', {
+    intent: score(40),
+    subreddit: 'ecommerce',
+    fetchedAt: iso(72),
+    author: 'zed',
+    competitor: 'Klaviyo',
+  }),
+  t3_a3: lead('t3_a3', { intent: score(88), status: 'replied', fetchedAt: iso(1), draft, mentions: ['Smile'] }),
   t3_a4: lead('t3_a4', { intent: score(80), status: 'archived' }),
-  t3_a5: lead('t3_a5', { intent: score(75), status: 'rejected' }),
+  t3_a5: lead('t3_a5', { intent: score(75), status: 'rejected', draft }),
 };
 const beta = {
-  t3_b1: lead('t3_b1', { intent: score(70), status: 'pending', title: 'Need a loyalty widget', redditScore: 30 }),
-  t3_b2: lead('t3_b2', { body: 'looking for a Gratify alternative', fetchedAt: iso(1), discoveredAt: iso(30) }),
+  t3_b1: lead('t3_b1', {
+    intent: score(70),
+    status: 'pending',
+    title: 'Need a loyalty widget',
+    redditScore: 30,
+    draft,
+  }),
+  t3_b3: lead('t3_b3', { intent: score(60), status: 'archived', draft, mentions: ['Gratify'] }),
+  t3_b2: lead('t3_b2', {
+    body: 'looking for a Gratify alternative',
+    fetchedAt: iso(1),
+    discoveredAt: iso(30),
+    competitor: 'Smile',
+    mentions: ['Gratify', 'Smile', ''],
+  }),
 };
 
 let server, port;
@@ -123,7 +142,7 @@ test('Best: open Leads at or above the high-intent threshold', async () => {
 });
 
 test('Archived tab', async () => {
-  assert.deepEqual(await ids('?tab=archived'), ['t3_a4']);
+  assert.deepEqual(await ids('?tab=archived'), ['t3_a4', 't3_b3']);
 });
 
 test('search across title, body, subreddit and author', async () => {
@@ -147,7 +166,7 @@ test('chips: Community, keyword, Status, minimum comments, minimum score', async
 });
 
 test('Drafted filter', async () => {
-  assert.deepEqual(await ids('?drafted=1'), ['t3_a1']);
+  assert.deepEqual(await ids('?drafted=1'), ['t3_a1', 't3_a3', 't3_a5', 't3_b1']);
   assert.ok(!(await ids('?drafted=0')).includes('t3_a1'));
 });
 
@@ -161,4 +180,33 @@ test('review tick sets and clears reviewedAt', async () => {
   assert.equal(r.json.reviewedAt, null);
   assert.equal((await call('PUT', '/api/projects/alpha/posts/t3_zz/review', { reviewed: true })).status, 404);
   assert.equal((await call('PUT', '/api/projects/alpha/posts/t3_a1/review', { reviewed: 'y' })).status, 400);
+});
+
+test('Reply queue: drafted Leads not replied, rejected or archived, by Fit score', async () => {
+  assert.deepEqual(await ids('?view=replies'), ['t3_a1', 't3_b1']);
+  assert.deepEqual(await ids('?view=replies&status=archived'), []);
+  assert.deepEqual(await ids('?view=replies&product=beta'), ['t3_b1']);
+  assert.equal((await call('GET', '/api/leads?view=bogus')).status, 400);
+});
+
+test('Mentions: Leads with a competitor or mentions, with the names found', async () => {
+  const r = await call('GET', '/api/leads?view=mentions');
+  assert.equal(r.status, 200);
+  assert.deepEqual(
+    r.json.leads.map((l) => l.id),
+    ['t3_a3', 't3_a2', 't3_b2'],
+  );
+  assert.deepEqual(r.json.mentions, ['Gratify', 'Klaviyo', 'Smile']);
+  assert.deepEqual(await ids('?view=mentions&tab=archived'), ['t3_b3']);
+});
+
+test('Mentions name filter is case-insensitive and matches competitor or mentions', async () => {
+  assert.deepEqual(await ids('?view=mentions&mention=smile'), ['t3_a3', 't3_b2']);
+  assert.deepEqual(await ids('?view=mentions&mention=KLAVIYO'), ['t3_a2']);
+  assert.deepEqual(await ids('?view=mentions&mention=gratify'), ['t3_b2']);
+  assert.deepEqual(await ids('?view=mentions&mention=nobody'), []);
+  // The names list does not shrink with the filter, so the chips stay.
+  const r = await call('GET', '/api/leads?view=mentions&mention=smile');
+  assert.deepEqual(r.json.mentions, ['Gratify', 'Klaviyo', 'Smile']);
+  assert.equal((await call('GET', `/api/leads?view=mentions&mention=${'x'.repeat(201)}`)).status, 400);
 });
