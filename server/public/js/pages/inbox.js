@@ -304,5 +304,35 @@ export async function renderInbox(view, params = {}) {
   fillAddProducts();
   renderTabs();
   await loadLeads();
+  if (params.lead) await openLead(params.lead, params.product);
   return 'page-inbox';
+}
+
+// The bell links to #/inbox?product=<slug>&lead=<id>: open that Lead's details and scroll to it.
+// If the current tab or filters hide it, fall back to the All tab with no filters.
+function clearFilters() {
+  state.tab = 'all';
+  $('#inboxSearch').value = '';
+  for (const id of ['fCommunity', 'fKeyword', 'fStatus', 'drafted', 'fComments']) $(`#${id}`).value = '';
+  $('#minScore').value = '0';
+  $('#minScoreOut').textContent = '0';
+  renderTabs();
+}
+
+async function openLead(id, product) {
+  const find = () => state.leads.findIndex((l) => l.id === id && (!product || l.product === product));
+  let idx = find();
+  if (idx < 0) {
+    clearFilters();
+    await loadLeads();
+    idx = find();
+  }
+  if (idx < 0) {
+    toast('That Lead is no longer in the inbox', true);
+    return;
+  }
+  state.open.add(key(state.leads[idx]));
+  state.sel = idx;
+  renderFeed();
+  markSelected(true);
 }
