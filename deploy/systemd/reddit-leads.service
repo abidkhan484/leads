@@ -1,0 +1,11 @@
+# Example; `node bin/leads.mjs schedule install` renders this with your repo path and node.
+[Unit]
+Description=reddit-leads daily Run (all Products)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/pi/reddit-leads
+ExecStart=/usr/bin/node --env-file-if-exists=.env bin/leads.mjs daily --all --trigger daily
+Nice=10

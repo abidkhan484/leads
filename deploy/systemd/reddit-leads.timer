@@ -1,0 +1,11 @@
+# Example; `node bin/leads.mjs schedule install` renders this from dailyTime + timezone.
+[Unit]
+Description=reddit-leads daily Run at 09:00 Asia/Dhaka
+
+[Timer]
+OnCalendar=*-*-* 09:00:00 Asia/Dhaka
+Persistent=true
+Unit=reddit-leads.service
+
+[Install]
+WantedBy=timers.target
