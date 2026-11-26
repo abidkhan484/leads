@@ -4,7 +4,7 @@
 
 **Blocked by:** 08
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] API filters tested for both views
-- [ ] Name filter works
+- [x] API filters tested for both views
+- [x] Name filter works

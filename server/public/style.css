@@ -1159,3 +1159,15 @@ a:focus-visible {
 .bell-empty {
   padding: 12px;
 }
+
+/* Mentions name chips */
+.mention-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0;
+}
+.mention-chips .chip.active {
+  background: var(--accent, var(--surface-2));
+  color: var(--surface);
+}
