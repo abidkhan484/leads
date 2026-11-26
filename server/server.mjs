@@ -3,7 +3,7 @@
 //   node server/server.mjs [--port 4317]
 import { createServer } from 'node:http';
 import { readFile, stat } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { join, dirname, resolve, sep, extname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -18,6 +18,8 @@ import {
   applyPatch,
   loadPosts,
   upsertFetched,
+  dataDir,
+  ROOT,
 } from '../lib/store.mjs';
 import { manualPost, normalizeRedditUrl } from '../lib/discover.mjs';
 
@@ -203,6 +205,105 @@ function subredditList(slug, cfg) {
   return [...set].sort();
 }
 
+// ---------- Workspace summary (Overview) ----------
+const OPEN_STATUSES = new Set(['new', 'pending']);
+const DEFAULT_HIGH_INTENT = 70;
+const TOP_LEADS = 8;
+
+function readJsonQuiet(path) {
+  try {
+    return JSON.parse(readFileSync(path, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+// Workspace-level settings may not exist yet (another ticket owns them); default 70.
+function highIntentThreshold() {
+  const t = readJsonQuiet(join(ROOT, 'config', 'workspace.json'))?.highIntentThreshold;
+  return Number.isInteger(t) && t >= 0 && t <= 100 ? t : DEFAULT_HIGH_INTENT;
+}
+
+const runTime = (e) => Date.parse(e?.endedAt || e?.startedAt || e?.at || '') || 0;
+
+// Activity is written by the Run pipeline (separate ticket). Tolerate its absence and
+// either an append-only activity.jsonl or an activity.json array / { entries }.
+function lastActivity(slug) {
+  const dir = dataDir(slug);
+  const entries = [];
+  const jsonl = join(dir, 'activity.jsonl');
+  if (existsSync(jsonl)) {
+    try {
+      for (const line of readFileSync(jsonl, 'utf8').split('\n')) {
+        if (!line.trim()) continue;
+        try {
+          entries.push(JSON.parse(line));
+        } catch {
+          /* skip a torn line */
+        }
+      }
+    } catch {
+      /* unreadable */
+    }
+  }
+  const json = readJsonQuiet(join(dir, 'activity.json'));
+  if (Array.isArray(json)) entries.push(...json);
+  else if (Array.isArray(json?.entries)) entries.push(...json.entries);
+  let best = null;
+  for (const e of entries) {
+    if (!e || typeof e !== 'object' || (e.type && e.type !== 'run')) continue;
+    if (!best || runTime(e) >= runTime(best)) best = e;
+  }
+  return best;
+}
+
+function workspaceSummary({ product = null, threshold }) {
+  const totals = { leads: 0, open: 0, highIntentOpen: 0, draftsWaiting: 0, replied: 0 };
+  const products = [];
+  let top = [];
+  let lastRun = null;
+  for (const slug of listProjects()) {
+    let name = slug;
+    try {
+      name = loadProject(slug).name || slug;
+    } catch {
+      /* broken config: still count its Leads */
+    }
+    const c = { slug, name, leads: 0, open: 0, highIntentOpen: 0, draftsWaiting: 0, replied: 0 };
+    for (const p of Object.values(loadPosts(slug).posts)) {
+      const open = OPEN_STATUSES.has(p.status);
+      const score = p.intent?.score ?? null;
+      c.leads++;
+      if (open) c.open++;
+      if (open && score != null && score >= threshold) c.highIntentOpen++;
+      if (open && p.draft) c.draftsWaiting++;
+      if (p.status === 'replied') c.replied++;
+      if (open && (!product || product === slug))
+        top.push({
+          product: slug,
+          productName: name,
+          id: p.id,
+          title: p.title,
+          subreddit: p.subreddit,
+          url: p.url,
+          createdUtc: p.createdUtc ?? null,
+          score,
+          status: p.status,
+          hasDraft: Boolean(p.draft),
+        });
+    }
+    products.push(c);
+    if (!product || product === slug) {
+      for (const k of Object.keys(totals)) totals[k] += c[k];
+      const run = lastActivity(slug);
+      if (run && (!lastRun || runTime(run) >= runTime(lastRun))) lastRun = { ...run, product: slug };
+    }
+    top.sort((a, b) => (b.score ?? -1) - (a.score ?? -1) || (b.createdUtc ?? 0) - (a.createdUtc ?? 0));
+    top = top.slice(0, TOP_LEADS);
+  }
+  return { product, threshold, totals, products, topLeads: top, lastRun };
+}
+
 // ---------- app ----------
 export function createApp({
   binPath = join(APP_ROOT, 'bin', 'leads.mjs'),
@@ -294,6 +395,15 @@ export function createApp({
 
   async function api(req, res, parts, url) {
     const m = req.method;
+    // /api/workspace/summary
+    if (parts[1] === 'workspace' && parts[2] === 'summary' && parts.length === 3) {
+      if (m !== 'GET') throw httpError(405, 'method not allowed');
+      const q = url.searchParams;
+      const product = q.get('product') ? requireSlug(q.get('product')) : null;
+      const t = q.get('threshold');
+      if (t && (!/^\d{1,3}$/.test(t) || Number(t) > 100)) throw httpError(400, 'invalid threshold');
+      return sendJson(res, 200, workspaceSummary({ product, threshold: t ? Number(t) : highIntentThreshold() }));
+    }
     // /api/projects
     if (parts[1] === 'projects' && parts.length === 2) {
       if (m !== 'GET') throw httpError(405, 'method not allowed');
@@ -347,6 +457,8 @@ export function createApp({
         const sinceDays = q.get('sinceDays');
         const subreddit = q.get('subreddit');
         const sort = q.get('sort') === 'new' ? 'new' : 'score';
+        const drafted = q.get('drafted');
+        if (drafted && !/^[01]$/.test(drafted)) throw httpError(400, 'invalid drafted');
         if (minScore && !/^\d{1,3}$/.test(minScore)) throw httpError(400, 'invalid minScore');
         if (sinceDays && !/^\d{1,4}$/.test(sinceDays)) throw httpError(400, 'invalid sinceDays');
         // status: comma-separated list, "all", or empty (= all)
@@ -363,6 +475,7 @@ export function createApp({
           sinceDays: sinceDays && sinceDays !== '0' ? Number(sinceDays) : undefined,
           subreddit: subreddit || undefined,
           status: !wantAll && statusSet.size === 1 ? rawStatus[0] : undefined,
+          hasDraft: drafted ? drafted === '1' : undefined,
           sort,
         });
         if (!wantAll && statusSet.size > 1) posts = posts.filter((p) => statusSet.has(p.status));

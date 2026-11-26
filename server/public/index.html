@@ -9,159 +9,190 @@
     <script type="module" src="/app.js"></script>
   </head>
   <body>
-    <header class="topbar">
+    <aside class="sidebar" id="sidebar">
       <div class="brand">Reddit Leads</div>
-      <label class="project-pick">
-        <span class="sr-only">Project</span>
-        <select id="project"></select>
-      </label>
-      <nav class="tabs" role="tablist">
-        <button role="tab" data-tab="feed" aria-selected="true">Feed</button>
-        <button role="tab" data-tab="keywords" aria-selected="false">Keywords &amp; Subreddits</button>
-        <button role="tab" data-tab="settings" aria-selected="false">Settings</button>
+      <nav aria-label="Workspace">
+        <p class="nav-group">Workspace</p>
+        <ul>
+          <li><a data-nav="overview" href="#/overview">Overview</a></li>
+          <li><a data-nav="inbox" href="#/inbox">Lead inbox</a></li>
+          <li><a data-nav="replies" href="#/replies">Reply queue</a></li>
+          <li><a data-nav="mentions" href="#/mentions">Mentions</a></li>
+          <li><a data-nav="activity" href="#/activity">Activity</a></li>
+        </ul>
+        <p class="nav-group">Targeting</p>
+        <ul>
+          <li><a data-nav="communities" href="#/communities">Communities</a></li>
+          <li><a data-nav="keywords" href="#/keywords">Keywords</a></li>
+          <li><a data-nav="profile" href="#/profile">Product profile</a></li>
+          <li><a data-nav="style" href="#/style">Writing style</a></li>
+        </ul>
+        <ul class="nav-settings">
+          <li><a data-nav="settings" href="#/settings">Settings</a></li>
+        </ul>
+        <p class="nav-group">Products</p>
+        <ul id="productNav" class="product-nav"></ul>
       </nav>
-    </header>
+    </aside>
 
-    <main>
-      <!-- Feed -->
-      <section id="tab-feed" class="tab-panel">
-        <div class="counts" id="counts" aria-label="Posts per status"></div>
+    <div class="content">
+      <header class="topbar">
+        <button id="navToggle" class="btn nav-toggle" type="button" aria-controls="sidebar">Menu</button>
+        <h1 id="pageTitle">Overview</h1>
+      </header>
+      <main>
+        <div id="view" class="view" aria-live="polite"></div>
+        <!-- Lead inbox (legacy Feed until ticket 08) -->
+        <section id="page-inbox" class="static-page" hidden>
+          <p class="product-note muted"></p>
+          <div class="counts" id="counts" aria-label="Posts per status"></div>
 
-        <div class="toolbar">
-          <div class="filters">
-            <label class="f-score"
-              >Min score <output id="minScoreOut">0</output>
-              <input type="range" id="minScore" min="0" max="100" step="5" value="0" />
-            </label>
-            <label
-              >Status
-              <select id="status">
-                <option value="new,pending" selected>New + Pending</option>
-                <option value="new">New</option>
-                <option value="pending">Pending</option>
-                <option value="replied">Replied</option>
-                <option value="rejected">Rejected</option>
-                <option value="archived">Archived</option>
-                <option value="all">All</option>
-              </select>
-            </label>
-            <label
-              >Subreddit
-              <select id="subreddit">
-                <option value="">All</option>
-              </select>
-            </label>
-            <label
-              >Age
-              <select id="age">
-                <option value="1">24 h</option>
-                <option value="3">3 days</option>
-                <option value="7">7 days</option>
-                <option value="30">30 days</option>
-                <option value="0" selected>Any</option>
-              </select>
-            </label>
+          <div class="toolbar">
+            <div class="filters">
+              <label class="f-score"
+                >Min score <output id="minScoreOut">0</output>
+                <input type="range" id="minScore" min="0" max="100" step="5" value="0" />
+              </label>
+              <label
+                >Status
+                <select id="status">
+                  <option value="new,pending" selected>New + Pending</option>
+                  <option value="new">New</option>
+                  <option value="pending">Pending</option>
+                  <option value="replied">Replied</option>
+                  <option value="rejected">Rejected</option>
+                  <option value="archived">Archived</option>
+                  <option value="all">All</option>
+                </select>
+              </label>
+              <label
+                >Subreddit
+                <select id="subreddit">
+                  <option value="">All</option>
+                </select>
+              </label>
+              <label
+                >Age
+                <select id="age">
+                  <option value="1">24 h</option>
+                  <option value="3">3 days</option>
+                  <option value="7">7 days</option>
+                  <option value="30">30 days</option>
+                  <option value="0" selected>Any</option>
+                </select>
+              </label>
+              <label
+                >Draft
+                <select id="drafted">
+                  <option value="" selected>Any</option>
+                  <option value="1">Drafted</option>
+                  <option value="0">No draft</option>
+                </select>
+              </label>
+            </div>
+            <div class="actions">
+              <button id="fetchBtn" class="btn">Fetch now</button>
+              <button id="scoreBtn" class="btn">Score now</button>
+            </div>
           </div>
-          <div class="actions">
-            <button id="fetchBtn" class="btn">Fetch now</button>
-            <button id="scoreBtn" class="btn">Score now</button>
-          </div>
-        </div>
 
-        <details class="add-post">
-          <summary>Add a post by hand</summary>
-          <form id="addForm" class="add-form">
-            <label
-              >Reddit thread URL<input
-                name="url"
-                type="url"
-                required
-                maxlength="2000"
-                placeholder="https://www.reddit.com/r/shopify/comments/abc123/..."
-            /></label>
-            <label
-              >Post text <span class="muted">(optional: paste the post so scoring and drafts see all of it)</span>
-              <textarea name="text" rows="4" maxlength="100000"></textarea>
-            </label>
-            <div class="form-foot"><button class="btn primary" type="submit">Add post</button></div>
+          <details class="add-post">
+            <summary>Add a post by hand</summary>
+            <form id="addForm" class="add-form">
+              <label
+                >Reddit thread URL<input
+                  name="url"
+                  type="url"
+                  required
+                  maxlength="2000"
+                  placeholder="https://www.reddit.com/r/shopify/comments/abc123/..."
+              /></label>
+              <label
+                >Post text <span class="muted">(optional: paste the post so scoring and drafts see all of it)</span>
+                <textarea name="text" rows="4" maxlength="100000"></textarea>
+              </label>
+              <div class="form-foot"><button class="btn primary" type="submit">Add post</button></div>
+            </form>
+          </details>
+
+          <div id="job" class="job" hidden>
+            <div class="job-head">
+              <span id="jobTitle"></span><button id="jobClose" class="btn-link" hidden>Dismiss</button>
+            </div>
+            <pre id="jobLog"></pre>
+          </div>
+
+          <p class="hint">Keys: <kbd>j</kbd>/<kbd>k</kbd> move · <kbd>r</kbd> replied · <kbd>x</kbd> reject</p>
+          <div id="feed" class="feed" aria-live="polite"></div>
+        </section>
+
+        <!-- Keywords & Communities (legacy form) -->
+        <section id="page-keywords" class="static-page" hidden>
+          <p class="product-note muted"></p>
+          <form id="kwForm" class="panel-form">
+            <p class="muted">One per line. Changes apply to the next fetch.</p>
+            <div class="grid2">
+              <label>Keywords<textarea name="keywords" rows="10" spellcheck="false"></textarea></label>
+              <label>Negative keywords<textarea name="negativeKeywords" rows="10" spellcheck="false"></textarea></label>
+              <label
+                >Subreddits <span class="muted">(without r/)</span
+                ><textarea name="subreddits" rows="10" spellcheck="false"></textarea>
+              </label>
+              <label>Competitors<textarea name="competitors" rows="10" spellcheck="false"></textarea></label>
+            </div>
+            <div class="form-foot">
+              <button class="btn primary" type="submit">Save</button><span class="save-msg" aria-live="polite"></span>
+            </div>
           </form>
-        </details>
+        </section>
 
-        <div id="job" class="job" hidden>
-          <div class="job-head">
-            <span id="jobTitle"></span><button id="jobClose" class="btn-link" hidden>Dismiss</button>
-          </div>
-          <pre id="jobLog"></pre>
-        </div>
+        <!-- Product profile + reply style (legacy form) -->
+        <section id="page-profile" class="static-page" hidden>
+          <p class="product-note muted"></p>
+          <form id="settingsForm" class="panel-form">
+            <h2>Product</h2>
+            <div class="grid2">
+              <label>Name<input name="name" type="text" maxlength="200" /></label>
+              <label>URL<input name="url" type="url" maxlength="2000" /></label>
+            </div>
+            <label>Description<textarea name="description" rows="3"></textarea></label>
+            <div class="grid2">
+              <label>Max post age (days)<input name="maxAgeDays" type="number" min="1" max="365" /></label>
+              <label>Min score for draft<input name="minScoreForDraft" type="number" min="0" max="100" /></label>
+            </div>
 
-        <p class="hint">Keys: <kbd>j</kbd>/<kbd>k</kbd> move · <kbd>r</kbd> replied · <kbd>x</kbd> reject</p>
-        <div id="feed" class="feed" aria-live="polite"></div>
-      </section>
-
-      <!-- Keywords & Subreddits -->
-      <section id="tab-keywords" class="tab-panel" hidden>
-        <form id="kwForm" class="panel-form">
-          <p class="muted">One per line. Changes apply to the next fetch.</p>
-          <div class="grid2">
-            <label>Keywords<textarea name="keywords" rows="10" spellcheck="false"></textarea></label>
-            <label>Negative keywords<textarea name="negativeKeywords" rows="10" spellcheck="false"></textarea></label>
-            <label
-              >Subreddits <span class="muted">(without r/)</span
-              ><textarea name="subreddits" rows="10" spellcheck="false"></textarea>
-            </label>
-            <label>Competitors<textarea name="competitors" rows="10" spellcheck="false"></textarea></label>
-          </div>
-          <div class="form-foot">
-            <button class="btn primary" type="submit">Save</button><span class="save-msg" aria-live="polite"></span>
-          </div>
-        </form>
-      </section>
-
-      <!-- Settings -->
-      <section id="tab-settings" class="tab-panel" hidden>
-        <form id="settingsForm" class="panel-form">
-          <h2>Project</h2>
-          <div class="grid2">
-            <label>Name<input name="name" type="text" maxlength="200" /></label>
-            <label>URL<input name="url" type="url" maxlength="2000" /></label>
-          </div>
-          <label>Description<textarea name="description" rows="3"></textarea></label>
-          <div class="grid2">
-            <label>Max post age (days)<input name="maxAgeDays" type="number" min="1" max="365" /></label>
-            <label>Min score for draft<input name="minScoreForDraft" type="number" min="0" max="100" /></label>
-          </div>
-
-          <h2>Reply style</h2>
-          <div class="grid2">
-            <label>Tone<input name="rs.tone" type="text" maxlength="100" placeholder="helpful" /></label>
-            <label>Formality<input name="rs.formality" type="text" maxlength="100" placeholder="casual" /></label>
-            <label>Max characters<input name="rs.maxChars" type="number" min="50" max="10000" /></label>
-            <label
-              >Mention product
-              <select name="rs.mentionProduct">
-                <option value="never">Never</option>
-                <option value="when-relevant">When relevant</option>
-                <option value="always">Always</option>
-              </select>
-            </label>
-            <label
-              >Call to action
-              <select name="rs.cta">
-                <option value="none">None</option>
-                <option value="soft">Soft</option>
-              </select>
-            </label>
-          </div>
-          <label class="check"
-            ><input name="rs.disclose" type="checkbox" /> Disclose affiliation when the product is named</label
-          >
-          <label class="check"><input name="rs.emojis" type="checkbox" /> Allow emojis</label>
-          <div class="form-foot">
-            <button class="btn primary" type="submit">Save</button><span class="save-msg" aria-live="polite"></span>
-          </div>
-        </form>
-      </section>
-    </main>
+            <h2>Reply style</h2>
+            <div class="grid2">
+              <label>Tone<input name="rs.tone" type="text" maxlength="100" placeholder="helpful" /></label>
+              <label>Formality<input name="rs.formality" type="text" maxlength="100" placeholder="casual" /></label>
+              <label>Max characters<input name="rs.maxChars" type="number" min="50" max="10000" /></label>
+              <label
+                >Mention product
+                <select name="rs.mentionProduct">
+                  <option value="never">Never</option>
+                  <option value="when-relevant">When relevant</option>
+                  <option value="always">Always</option>
+                </select>
+              </label>
+              <label
+                >Call to action
+                <select name="rs.cta">
+                  <option value="none">None</option>
+                  <option value="soft">Soft</option>
+                </select>
+              </label>
+            </div>
+            <label class="check"
+              ><input name="rs.disclose" type="checkbox" /> Disclose affiliation when the product is named</label
+            >
+            <label class="check"><input name="rs.emojis" type="checkbox" /> Allow emojis</label>
+            <div class="form-foot">
+              <button class="btn primary" type="submit">Save</button><span class="save-msg" aria-live="polite"></span>
+            </div>
+          </form>
+        </section>
+      </main>
+    </div>
 
     <div id="toast" class="toast" role="status" hidden></div>
 
