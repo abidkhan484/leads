@@ -240,7 +240,11 @@ test('PUT config: known fields saved, unknown fields rejected', async () => {
     replyStyle: { maxChars: 300 },
   });
   assert.equal(r.status, 200);
-  assert.deepEqual(r.json.keywords, ['sticky bar', 'promo bar']);
+  const kws = [
+    { phrase: 'sticky bar', enabled: true, origin: 'manual' },
+    { phrase: 'promo bar', enabled: true, origin: 'manual' },
+  ];
+  assert.deepEqual(r.json.keywords, kws);
   assert.equal(r.json.replyStyle.maxChars, 300);
   assert.equal(r.json.replyStyle.tone, 'helpful');
   r = await call('PUT', '/api/projects/demo', { keywords: ['x'], evil: true });
@@ -252,7 +256,7 @@ test('PUT config: known fields saved, unknown fields rejected', async () => {
   assert.equal(r.status, 400);
   const saved = JSON.parse(readFileSync(join(root, 'config', 'projects', 'demo.json'), 'utf8'));
   assert.equal(saved.evil, undefined);
-  assert.deepEqual(saved.keywords, ['sticky bar', 'promo bar']);
+  assert.deepEqual(saved.keywords, kws);
 });
 
 test('body over 256 KB rejected', async () => {
@@ -386,4 +390,60 @@ test('regenerate: draftBusy is claimed before loading lib/ai (no double claude c
     s2.closeAllConnections?.();
     await new Promise((r) => s2.close(r));
   }
+});
+
+test('Keywords page API: object keywords, intentQueries, suggestions, preview + Reddit links, suggest job', async () => {
+  let r = await call('PUT', '/api/projects/demo', {
+    keywords: [{ phrase: 'post', enabled: true, origin: 'seed' }, { phrase: 'off one', enabled: false }, 'body'],
+    negativeKeywords: ['hiring'],
+    intentQueries: [' need an announcement bar ', 'need an announcement bar'],
+  });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.deepEqual(r.json.keywords[2], { phrase: 'body', enabled: true, origin: 'manual' });
+  assert.deepEqual(r.json.intentQueries, ['need an announcement bar']);
+  for (const bad of [
+    { keywords: [{ phrase: 'x', origin: 'alien' }] },
+    { keywords: [{ phrase: 1 }] },
+    { keywords: [{ phrase: 'x', extra: 1 }] },
+  ])
+    assert.equal((await call('PUT', '/api/projects/demo', bad)).status, 400, JSON.stringify(bad));
+
+  r = await call('POST', '/api/projects/demo/keywords/preview', {
+    keywords: [{ phrase: 'post', enabled: true }],
+    negativeKeywords: [],
+  });
+  assert.equal(r.status, 200);
+  assert.ok(r.json.count >= 2, 'saved Lead titles contain "post" (rejected ones excluded)');
+  assert.equal(r.json.leads.length, Math.min(3, r.json.count));
+  assert.match(r.json.links.post, /^https:\/\/www\.reddit\.com\/search\/\?q=/);
+  assert.match(decodeURIComponent(r.json.links.post), /"post" \(subreddit:shopify OR subreddit:ecommerce\)/);
+  r = await call('POST', '/api/projects/demo/keywords/preview', { keywords: [{ phrase: 'post', enabled: false }] });
+  assert.equal(r.json.count, 0);
+  assert.equal((await call('POST', '/api/projects/demo/keywords/preview', { keywords: 'x' })).status, 400);
+
+  r = await call('GET', '/api/projects/demo/keywords/suggestions');
+  assert.equal(r.status, 200);
+  assert.ok(Array.isArray(r.json.local));
+  assert.equal(r.json.claude, null);
+  r = await call('PUT', '/api/projects/demo', {
+    keywordSuggestions: { keywords: [{ phrase: 'sticky' }], intentQueries: [{ query: 'q1' }] },
+  });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.json.keywordSuggestions, {
+    keywords: [{ phrase: 'sticky', enabled: true, origin: 'suggested' }],
+    intentQueries: [{ query: 'q1', origin: 'suggested' }],
+  });
+  r = await call('PUT', '/api/projects/demo', { keywordSuggestions: null });
+  assert.equal(r.json.keywordSuggestions, null);
+
+  const job = await call('POST', '/api/projects/demo/suggest', {});
+  assert.equal(job.status, 202);
+  assert.equal(job.json.step, 'suggest');
+  let j;
+  for (let i = 0; i < 100; i++) {
+    j = (await call('GET', `/api/jobs/${job.json.id}`)).json;
+    if (j.status !== 'running') break;
+    await new Promise((res) => setTimeout(res, 50));
+  }
+  assert.match(j.log, /ran suggest demo/);
 });

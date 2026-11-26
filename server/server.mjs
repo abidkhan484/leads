@@ -34,6 +34,14 @@ import {
 } from '../lib/communities.mjs';
 import { createRunControl, handleRunRoutes } from './runs.mjs';
 import { parseInboxQuery, listInbox } from '../lib/inbox.mjs';
+import {
+  ORIGINS,
+  normalizeKeywords,
+  keywordPhrases,
+  localSuggestions,
+  previewTargeting,
+  redditSearchUrl,
+} from '../lib/keywords.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = resolve(HERE, '..');
@@ -47,7 +55,7 @@ const LOG_TAIL = 8 * 1024;
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const POST_ID_RE = /^(t3_)?[a-z0-9]{1,20}$/i;
 const STATUSES = ['new', 'pending', 'replied', 'rejected', 'archived'];
-const JOB_STEPS = new Set(['fetch', 'score']);
+const JOB_STEPS = new Set(['fetch', 'score', 'suggest']);
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -69,12 +77,44 @@ const oneOf =
   (v) =>
     xs.includes(v);
 
+const isKeywordList = (v) =>
+  Array.isArray(v) &&
+  v.length <= 500 &&
+  v.every(
+    (k) =>
+      (typeof k === 'string' && k.length <= 200) ||
+      (k &&
+        typeof k === 'object' &&
+        !Array.isArray(k) &&
+        Object.keys(k).every((f) => ['phrase', 'enabled', 'origin'].includes(f)) &&
+        typeof k.phrase === 'string' &&
+        k.phrase.length <= 200 &&
+        (k.enabled === undefined || typeof k.enabled === 'boolean') &&
+        (k.origin === undefined || ORIGINS.includes(k.origin))),
+  );
+const isSuggestions = (v) =>
+  v === null ||
+  (v &&
+    typeof v === 'object' &&
+    !Array.isArray(v) &&
+    Object.keys(v).every((f) => ['keywords', 'intentQueries', 'generatedAt'].includes(f)) &&
+    (v.keywords === undefined || isKeywordList(v.keywords)) &&
+    (v.intentQueries === undefined ||
+      (Array.isArray(v.intentQueries) &&
+        v.intentQueries.length <= 50 &&
+        v.intentQueries.every(
+          (q) => q && typeof q === 'object' && typeof q.query === 'string' && q.query.length <= 200,
+        ))) &&
+    (v.generatedAt === undefined || isStr(40)(v.generatedAt)));
+
 const CONFIG_FIELDS = {
   name: isStr(200),
   url: isStr(2000),
   description: isStr(5000),
-  keywords: isStrList,
+  keywords: isKeywordList,
   negativeKeywords: isStrList,
+  intentQueries: isStrList,
+  keywordSuggestions: isSuggestions,
   subreddits: isStrList,
   unmonitored: isStrList,
   competitors: isStrList,
@@ -113,7 +153,14 @@ function validateConfigPatch(slug, body) {
     }
     if (!(k in CONFIG_FIELDS)) throw httpError(400, `unknown config field: ${k}`);
     if (!CONFIG_FIELDS[k](v)) throw httpError(400, `invalid value for ${k}`);
-    out[k] = Array.isArray(v) ? [...new Set(v.map((s) => s.trim()).filter(Boolean))] : v;
+    if (k === 'keywords') out[k] = normalizeKeywords(v);
+    else if (k === 'keywordSuggestions')
+      out[k] = v && {
+        keywords: normalizeKeywords(v.keywords || [], 'suggested'),
+        intentQueries: (v.intentQueries || []).map((q) => ({ query: q.query.trim(), origin: 'suggested' })),
+        ...(v.generatedAt ? { generatedAt: v.generatedAt } : {}),
+      };
+    else out[k] = Array.isArray(v) ? [...new Set(v.map((s) => s.trim()).filter(Boolean))] : v;
   }
   if (out.subreddits) out.subreddits = out.subreddits.map((s) => s.replace(/^\/?r\//i, ''));
   return out;
@@ -548,6 +595,34 @@ async function inboxApi(req, res, parts, url) {
   return undefined;
 }
 
+// ---------- Keywords page ----------
+//   GET  /api/projects/:slug/keywords/suggestions -> { local, claude }   (local: mined from saved Leads)
+//   POST /api/projects/:slug/keywords/preview { keywords, negativeKeywords }
+//        -> { count, leads (first 3), links: { phrase: Reddit search URL } }  (draft targeting, not saved)
+async function keywordsRoute(req, res, slug, action) {
+  const cfg = loadProject(slug);
+  if (action === 'suggestions') {
+    if (req.method !== 'GET') throw httpError(405, 'method not allowed');
+    const posts = loadPosts(slug).posts;
+    return sendJson(res, 200, { local: localSuggestions(cfg, posts), claude: cfg.keywordSuggestions || null });
+  }
+  if (action === 'preview') {
+    if (req.method !== 'POST') throw httpError(405, 'method not allowed');
+    const body = await readJsonBody(req);
+    if (!body || typeof body !== 'object' || Array.isArray(body)) throw httpError(400, 'body must be a JSON object');
+    const keywords = body.keywords ?? cfg.keywords;
+    const negativeKeywords = body.negativeKeywords ?? cfg.negativeKeywords;
+    if (!isKeywordList(keywords)) throw httpError(400, 'invalid keywords');
+    if (!isStrList(negativeKeywords)) throw httpError(400, 'invalid negativeKeywords');
+    const draft = { ...cfg, keywords: normalizeKeywords(keywords), negativeKeywords };
+    const links = Object.fromEntries(
+      keywordPhrases(draft.keywords, { all: true }).map((k) => [k, redditSearchUrl(k, draft)]),
+    );
+    return sendJson(res, 200, { ...previewTargeting(draft, loadPosts(slug).posts), links });
+  }
+  throw httpError(404, 'not found');
+}
+
 // ---------- app ----------
 export function createApp({
   binPath = join(APP_ROOT, 'bin', 'leads.mjs'),
@@ -698,6 +773,7 @@ export function createApp({
         }
         throw httpError(405, 'method not allowed');
       }
+      if (parts[3] === 'keywords' && parts.length === 5) return keywordsRoute(req, res, slug, parts[4]);
       if (parts[3] === 'communities' && parts.length <= 5) return communitiesRoute(req, res, slug, parts[4]);
       if (parts.length === 4 && parts[3] === 'posts' && m === 'POST') {
         // Add a post by hand: { url, text?, title? } -> source "manual"

@@ -4,7 +4,8 @@
 import { $, el, state, loadProducts, toast } from './js/core.js';
 import { registerPage, startRouter, href } from './js/router.js';
 import { renderOverview } from './js/pages/overview.js';
-import { renderInbox, renderKeywords } from './js/pages/inbox.js';
+import { renderInbox } from './js/pages/inbox.js';
+import { renderKeywords } from './js/pages/keywords.js';
 import { renderProfile, renderStyle, renderSettings } from './js/pages/settings.js';
 import { renderCommunities } from './js/pages/communities.js';
 import { renderReplies, renderMentions } from './js/pages/queue.js';
