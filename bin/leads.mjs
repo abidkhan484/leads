@@ -10,6 +10,7 @@ import * as discover from '../lib/discover.mjs';
 import * as exporter from '../lib/export.mjs';
 import * as retrievalLib from '../lib/retrieval.mjs';
 import * as pipeline from '../lib/run.mjs';
+import { schedule } from '../lib/schedule.mjs';
 
 export { renderDigest, localDate } from '../lib/run.mjs';
 
@@ -44,7 +45,12 @@ Commands:
                                     draft replies for posts scoring >= N
                                     (default: minScoreForDraft; limit default: all)
   subreddits <slug>                 subreddit stats -> data/<slug>/subreddits.json
-  daily [<slug>|--all] [--source ..] fetch -> score -> draft -> data/<slug>/digests/YYYY-MM-DD.md
+  daily [<slug>|--all] [--source ..] [--trigger manual|daily]
+                                    fetch -> score -> draft -> data/<slug>/digests/YYYY-MM-DD.md
+                                    (--trigger daily = scheduled Run: skipped while paused)
+  schedule install|status|remove [--apply]
+                                    systemd user timer for the daily Run (docs/SCHEDULE.md);
+                                    prints the systemctl commands, runs them only with --apply
   help                              this message
 
 Never posts, comments, votes or DMs. Optional Reddit OAuth via REDDIT_CLIENT_ID /
@@ -60,7 +66,8 @@ const KNOWN_FLAGS = {
   'import-export': ['project'],
   score: ['limit'],
   draft: ['min', 'limit'],
-  daily: ['all', 'source', 'max-queries'],
+  daily: ['all', 'source', 'max-queries', 'trigger'],
+  schedule: ['apply'],
   import: ['text', 'text-file', 'title'],
 };
 
@@ -422,12 +429,18 @@ async function cmdSubreddits(slug, io) {
   return r;
 }
 
+function pickTrigger(flags) {
+  const t = flags.trigger ?? 'manual';
+  if (t !== 'manual' && t !== 'daily') throw new UsageError('--trigger must be manual or daily');
+  return t;
+}
+
 // daily: one Run (Discovery -> scoring -> drafting -> digest) through the Run pipeline.
 async function cmdDaily(pos, flags, io) {
   const products = flags.all ? 'all' : needSlug(pos, 'daily');
   const results = await pipeline.run({
     products,
-    trigger: 'daily',
+    trigger: pickTrigger(flags),
     source: pickSource(flags),
     maxQueries: intFlag(flags, 'max-queries', discover.DEFAULT_MAX_QUERIES),
     client: io.client,
@@ -474,6 +487,9 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       break;
     case 'daily':
       await cmdDaily(pos, flags, io);
+      break;
+    case 'schedule':
+      schedule(pos[0], { apply: Boolean(flags.apply), log: io.log });
       break;
     case 'probe':
       return cmdProbe(flags, io);

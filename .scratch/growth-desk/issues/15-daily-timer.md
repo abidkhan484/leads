@@ -4,8 +4,8 @@
 
 **Blocked by:** 01, 14
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] paused skip tested
-- [ ] Retention pruning tested
-- [ ] Unit files and docs present (timer checked by hand)
+- [x] paused skip tested
+- [x] Retention pruning tested
+- [x] Unit files and docs present (timer checked by hand)
