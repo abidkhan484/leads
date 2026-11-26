@@ -4,7 +4,7 @@
 
 **Blocked by:** 02, 04
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Canned search JSON yields merged Leads with source reddit
-- [ ] Not-configured / blocked recorded, Run continues
+- [x] Canned search JSON yields merged Leads with source reddit
+- [x] Not-configured / blocked recorded, Run continues
