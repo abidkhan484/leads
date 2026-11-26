@@ -4,7 +4,7 @@
 
 **Blocked by:** 07
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Status thresholds and 30-day series tested
-- [ ] Monitoring toggle respected by Discovery
+- [x] Status thresholds and 30-day series tested
+- [x] Monitoring toggle respected by Discovery

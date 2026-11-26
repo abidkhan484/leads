@@ -5,6 +5,7 @@ import { $, el, state, loadProducts, toast } from './js/core.js';
 import { registerPage, startRouter, href } from './js/router.js';
 import { renderOverview } from './js/pages/overview.js';
 import { renderInbox, renderKeywords, renderProfile } from './js/pages/inbox.js';
+import { renderCommunities } from './js/pages/communities.js';
 import { placeholder } from './js/pages/placeholder.js';
 
 registerPage('overview', { title: 'Overview', render: renderOverview });
@@ -12,10 +13,7 @@ registerPage('inbox', { title: 'Lead inbox', render: renderInbox });
 registerPage('replies', { title: 'Reply queue', render: placeholder('The Reply queue is coming soon.') });
 registerPage('mentions', { title: 'Mentions', render: placeholder('Competitor mentions are coming soon.') });
 registerPage('activity', { title: 'Activity', render: placeholder('The Run history is coming soon.') });
-registerPage('communities', {
-  title: 'Communities',
-  render: placeholder('Community fit is coming soon. Edit watched Communities on the Keywords page for now.'),
-});
+registerPage('communities', { title: 'Communities', render: renderCommunities });
 registerPage('keywords', { title: 'Keywords', render: renderKeywords });
 registerPage('profile', { title: 'Product profile', render: renderProfile });
 registerPage('style', {
