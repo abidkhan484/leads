@@ -4,11 +4,11 @@
 
 **Blocked by:** None (can start immediately).
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Run tested through the new seam with fake fetch/claude/clock/temp (node --test, no network)
-- [ ] Second concurrent Run is refused with a clear message
-- [ ] Interrupted Run resumes; completed steps are not redone
-- [ ] Waits while temp ≥ 75 °C (fake temp reader)
-- [ ] Activity entry written per Run under the store lock
-- [ ] lib/store.mjs signatures unchanged; existing tests pass
+- [x] Run tested through the new seam with fake fetch/claude/clock/temp (node --test, no network)
+- [x] Second concurrent Run is refused with a clear message
+- [x] Interrupted Run resumes; completed steps are not redone
+- [x] Waits while temp ≥ 75 °C (fake temp reader)
+- [x] Activity entry written per Run under the store lock
+- [x] lib/store.mjs signatures unchanged; existing tests pass
