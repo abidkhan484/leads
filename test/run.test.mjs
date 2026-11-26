@@ -358,3 +358,142 @@ test('scoring detects competitor and Product mentions in code', async () => {
   assert.equal(p.competitor, 'Hextom');
   assert.deepEqual(p.mentions, ['Demo', 'Hextom']);
 });
+
+// ---------------------------------------------------------------------------
+// Direct Discovery (DuckDuckGo HTML) through the Run. Canned HTML, no network.
+// ---------------------------------------------------------------------------
+const ddgPage = (...ids) =>
+  `<html><body>${ids
+    .map(
+      (id) =>
+        `<div class="result"><a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=${encodeURIComponent(
+          `https://www.reddit.com/r/shopify/comments/${id}/announcement_bar_app/`,
+        )}&amp;rut=x">Best announcement bar app ${id}?</a><a class="result__snippet" href="#">Looking for an announcement bar app</a></div>`,
+    )
+    .join(
+      '',
+    )}<div class="result"><a class="result__a" href="https://example.com/r/shopify/comments/off1/x/">announcement bar app</a></div></body></html>`;
+
+function ddgFetch(handler = () => ({ body: ddgPage('aaa', 'bbb') })) {
+  const calls = [];
+  const fn = async (url) => {
+    calls.push(String(url));
+    const { status = 200, body = '' } = await handler(String(url), calls.length);
+    return { status, ok: status === 200, text: async () => body };
+  };
+  fn.calls = calls;
+  return fn;
+}
+
+test('default Run: DuckDuckGo Discovery stores Leads with sources, no Claude call for Discovery', async () => {
+  const fetch = ddgFetch();
+  const inputs = [];
+  const claude = fakeClaude({ onCall: (input) => inputs.push(input) });
+  const clock = fakeClock();
+  const res = await run({ products: slug, fetch, claude, clock, temp: cool, ...quiet });
+  assert.equal(res[0].ok, true);
+  assert.equal(fetch.calls.length, 2, 'every query (1 Community group + 1 site-wide)');
+  assert.ok(fetch.calls.every((u) => u.startsWith('https://html.duckduckgo.com/html/?q=')));
+  assert.ok(clock.slept.includes(2000), 'paced on the injected clock');
+  assert.ok(inputs.length > 0 && inputs.every((i) => !/WebSearch/.test(i)), 'Claude only scores and drafts');
+  const posts = store.loadPosts(slug).posts;
+  assert.deepEqual(Object.keys(posts).sort(), ['t3_aaa', 't3_bbb'], 'off-site URL rejected');
+  assert.deepEqual(posts.t3_aaa.sources, ['duckduckgo']);
+  assert.equal(posts.t3_aaa.source, 'websearch');
+  const [a] = store.listActivity(slug);
+  assert.equal(a.source, 'direct');
+  assert.equal(a.counts.added, 2);
+  assert.equal(a.counts.sources.duckduckgo.status, 'ok');
+  assert.equal(a.counts.sources.duckduckgo.queries, 2);
+});
+
+test('a blocked source is recorded in Activity and the Run continues', async () => {
+  store.upsertFetched(slug, [
+    { id: 't3_old', subreddit: 'shopify', title: 'announcement bar app?', body: '', url: 'u', createdUtc: null },
+  ]);
+  const fetch = ddgFetch(() => ({ status: 403, body: 'Forbidden' }));
+  const claude = fakeClaude();
+  const res = await run({ products: slug, fetch, claude, clock: fakeClock(), temp: cool, ...quiet });
+  assert.equal(res[0].ok, true);
+  assert.equal(fetch.calls.length, 1, 'skipped for the rest of the Run');
+  const [a] = store.listActivity(slug);
+  assert.equal(a.status, 'ok');
+  assert.equal(a.counts.sources.duckduckgo.status, 'blocked');
+  assert.match(a.counts.sources.duckduckgo.reason, /403/);
+  assert.match(a.errors.join('\n'), /duckduckgo blocked/);
+  assert.equal(a.counts.scored, 1, 'scoring still ran');
+});
+
+test('a thread found by two sources is stored once with both sources', async () => {
+  const fetch = ddgFetch(() => ({ body: ddgPage('aaa') }));
+  const base = fakeClaude();
+  const searches = [];
+  const claude = async (req) => {
+    if (req.input.includes('WebSearch')) {
+      searches.push(req);
+      return envelope(
+        JSON.stringify([
+          {
+            url: 'https://www.reddit.com/r/shopify/comments/aaa/x/',
+            title: 'Best announcement bar app?',
+            snippet: 's',
+            query: 1,
+          },
+          {
+            url: 'https://www.reddit.com/r/shopify/comments/bbb/x/',
+            title: 'announcement bar app vs code',
+            snippet: 's',
+            query: 1,
+          },
+        ]),
+      );
+    }
+    return base(req);
+  };
+  const res = await run({
+    products: slug,
+    source: 'duckduckgo,claude',
+    fetch,
+    claude,
+    clock: fakeClock(),
+    temp: cool,
+    ...quiet,
+  });
+  assert.equal(res[0].ok, true);
+  assert.equal(searches.length, 1);
+  const posts = store.loadPosts(slug).posts;
+  assert.deepEqual(Object.keys(posts).sort(), ['t3_aaa', 't3_bbb']);
+  assert.deepEqual(posts.t3_aaa.sources, ['duckduckgo', 'claude']);
+  assert.deepEqual(posts.t3_bbb.sources, ['claude']);
+});
+
+test('an interrupted Discovery resumes without re-running the queries it finished', async () => {
+  const clock = fakeClock();
+  clock.sleep = async () => {
+    throw new Error('power cut');
+  };
+  const fetch1 = ddgFetch();
+  await assert.rejects(
+    run({ products: slug, fetch: fetch1, claude: fakeClaude(), clock, temp: cool, ...quiet }),
+    /power cut/,
+  );
+  assert.equal(fetch1.calls.length, 1);
+  const state = JSON.parse(readFileSync(runStatePath(slug), 'utf8'));
+  assert.equal(state.steps.discovery.sources.duckduckgo.done.length, 1);
+
+  const fetch2 = ddgFetch();
+  const res = await run({
+    products: slug,
+    fetch: fetch2,
+    claude: fakeClaude(),
+    clock: fakeClock(),
+    temp: cool,
+    ...quiet,
+  });
+  assert.equal(res[0].ok, true);
+  assert.equal(fetch2.calls.length, 1, 'only the unfinished query');
+  assert.notEqual(fetch2.calls[0], fetch1.calls[0]);
+  const act = store.listActivity(slug);
+  assert.equal(act.at(-1).resumed, true);
+  assert.equal(act.at(-1).counts.added, 2, 'counts carried over from before the interruption');
+});

@@ -2,9 +2,9 @@
 
 Personal-use clone of Reppit.ai's core loop. Teardown and sources: `/home/polymath/projects/shopify/research/industry/2026-11-19-reppit-teardown.md`.
 
-**Loop:** product URL → brand analysis (keywords + subreddits) → discover Reddit threads (web search by default) → 0–100 buying-intent score → reply draft → user posts by hand → mark status.
+**Loop:** product URL → brand analysis (keywords + subreddits) → discover Reddit threads (direct search: DuckDuckGo by default) → 0–100 buying-intent score → reply draft → user posts by hand → mark status.
 
-**Data source (changed 2026-11-19):** Reddit blocks unauthenticated JSON (403) and RSS (404/429) from this machine, and Reddit no longer issues API keys. Default discovery is therefore **web search through `claude -p` with only the WebSearch tool** (`lib/discover.mjs`). The OAuth client stays and is used automatically when `REDDIT_CLIENT_ID` + `REDDIT_CLIENT_SECRET` are set. Threads can also be added by hand (CLI `import`, dashboard "Add post").
+**Data source (changed 2026-11-19):** Reddit blocks unauthenticated JSON (403) and RSS (404/429) from this machine, and Reddit no longer issues API keys. Discovery was first done by web search through `claude -p` (WebSearch tool). **Since ADR 0001 (2026-11-26) Discovery is direct multi-source search** with plain `fetch` (`lib/discover.mjs` + `lib/sources/*.mjs`); Claude WebSearch is an opt-in source (`--source claude`) and the OAuth client is used only with `--source reddit`. Threads can also be added by hand (CLI `import`, dashboard "Add post").
 
 ## Hard rules
 
@@ -24,7 +24,10 @@ data/<slug>/digests/YYYY-MM-DD.md
 lib/store.mjs                 config + post store (owned by main agent; see API below)
 lib/lock.mjs                  cross-process lock files (store writes, claude calls)
 lib/temp.mjs                  CPU temperature guard
-lib/discover.mjs              default discovery: web search via claude -p (WebSearch only) + manual import helpers
+lib/discover.mjs              Discovery: queries, source registry, URL validation, merge by thread id + manual import helpers
+lib/sources/duckduckgo.mjs    DuckDuckGo HTML search adapter (default, no key)
+lib/sources/claude.mjs        Claude WebSearch adapter (opt-in: --source claude)
+lib/sources/common.mjs        adapter helpers: honest User-Agent, SourceBlockedError, HTML entity decoding
 lib/reddit.mjs                Reddit read-only OAuth client (optional) + keyword prefilter
 lib/ai.mjs                    claude -p wrapper + prompts (brand analysis, scoring, drafting)
 lib/export.mjs                portable export files (fetch --export / import-export)
@@ -80,6 +83,7 @@ test/                         node:test tests (no network, no claude calls; use 
   "redditScore": 12,
   "matchedKeywords": ["announcement bar app"],
   "source": "subreddit-new | search | websearch | manual",
+  "sources": ["duckduckgo", "claude"], // search sources that found the thread (union over Runs); null for API/manual posts
   "fetchedAt": "2026-11-19T12:00:00Z",
   "bodyEdited": false,
   "intent": { "score": 86, "category": "seeking-recommendation", "reason": "Asks which app...", "scoredAt": "..." },
@@ -91,7 +95,7 @@ test/                         node:test tests (no network, no claude calls; use 
 ```
 
 - `intent` / `draft` are `null` until produced.
-- `websearch` posts: `body` is the search-result snippet, `createdUtc` is `null` unless the result showed a date, `author` is `""`, `numComments` / `redditScore` are `null`. The dashboard shows a "snippet only" badge until the user pastes the full text (`PATCH body`), which sets `bodyEdited: true`.
+- `websearch` posts (any search source; which ones is in `sources[]`): `body` is the search-result snippet, `createdUtc` is `null` unless the result showed a date, `author` is `""`, `numComments` / `redditScore` are `null`. The dashboard shows a "snippet only" badge until the user pastes the full text (`PATCH body`), which sets `bodyEdited: true`.
 - `manual` posts: imported by URL; `title` defaults to the URL slug, `body` is the pasted text (or `null`), `createdUtc` `null`.
 - A fetch never replaces a known value with `null`, never replaces a pasted body (`bodyEdited`), and a web-search snippet never replaces the full text/title of a post that came from the Reddit API.
 - Age filters (`queryPosts sinceDays`, digest) use `createdUtc`, falling back to `fetchedAt` when the post date is unknown.
@@ -106,9 +110,19 @@ Added: `updatePosts(slug, fn)` (locked read-modify-write; `fn(store)` mutates in
 
 Concurrency: every read-modify-write of `posts.json` (`upsertFetched`, `updatePost`, `updatePosts`, `savePosts`) holds an exclusive lock file `posts.json.lock` (`openSync(lock, 'wx')`, retry every 20 ms, stale after 10 s or when the owner pid is gone). Writes go to a temp file, `fsync`, then `rename`. CLI `score` writes once per batch; `draft` writes per post and never overwrites a draft the user added meanwhile.
 
-## Web-search discovery (`lib/discover.mjs`, default source)
+## Discovery (`lib/discover.mjs`, `lib/sources/*.mjs`)
 
-- Queries per project: for each subreddit, keywords OR-grouped 3 at a time (`site:reddit.com/r/<sub> ("kw1" OR "kw2" OR "kw3")`), interleaved with one site-wide query per keyword (`site:reddit.com "<kw>"`). Capped at 16 queries per fetch (`--max-queries N`).
+- `discover(cfg, {sources, fetch, ask, clock, state, save, onPosts, maxQueries})`. `sources` is `direct` (default: every direct adapter; today `duckduckgo`), one name, or a list. No Claude call unless `claude` is chosen.
+- **Adapter shape:** `{name, direct, batchSize, minIntervalMs, configured(env) -> true | reason, search(queries, {fetch, ask, clock, log, cfg, env}) -> [{url, title, snippet, postedDate?, query?}]}`. A query is `{q, text, community, keywords}` (`q` carries the `site:` scope). `configured` returning a reason → "not-configured", skipped. `search` throwing `SourceBlockedError` → "blocked": recorded, that source skipped for the rest of the Run, the others continue. Any other error is recorded for that call and the source continues.
+- **Queries:** the Product's saved `intentQueries` when present (each site-wide and once per monitored Community; a query that already has `site:` is used as is), otherwise built from enabled keywords as below. **No cap**: every query for every Product runs on every source; `--max-queries N` is an opt-in limit.
+- **Merge:** candidates are validated with `normalizeRedditUrl` (only `/r/<sub>/comments/<id>` on reddit.com), merged by thread id (longer snippet, any known date, union of `sources[]` and keywords), prefiltered, and stored after each query. `upsertFetched` unions `sources[]` with what is stored.
+- **Resume:** per source, the Run's discovery state slot records finished queries, status (`ok | blocked | not-configured`), reason and counts; it is saved after every query, so a resumed Run skips finished queries and blocked sources. Activity `counts.sources` holds the per-source summary.
+- **DuckDuckGo HTML** (`duckduckgo`, no key): `GET https://html.duckduckgo.com/html/?q=<query>` with the honest User-Agent `reddit-leads/0.1 (...)`, at least 2 s between queries (injected clock). Result links (`a.result__a`, direct or `//duckduckgo.com/l/?uddg=<url>` redirects) and snippets (`.result__snippet`) are parsed in code. Blocked: HTTP 403/429, HTTP 202 with no results (anomaly page), or no results plus a challenge marker.
+- **Claude WebSearch** (`claude`, opt-in via `--source claude`; `websearch` is an alias): 4 queries per `claude -p` call, as described next.
+
+## Claude WebSearch source (`lib/sources/claude.mjs`, opt-in)
+
+- Queries per project: for each subreddit, keywords OR-grouped 3 at a time (`site:reddit.com/r/<sub> ("kw1" OR "kw2" OR "kw3")`), interleaved with one site-wide query per keyword (`site:reddit.com "<kw>"`). No cap (`--max-queries N` is opt-in).
 - 4 queries per `claude -p` call (to save quota); `waitForCool()` before each call; calls are strictly sequential (in-process queue + `data/.claude.lock`). Timeout 300 s; no retry (a retry would re-run the searches); a failed call is recorded and the next batch continues; the fetch fails only if every call failed.
 - Flags for these calls: `-p --output-format json --model <LEADS_SEARCH_MODEL|haiku> --tools WebSearch --allowedTools WebSearch --permission-mode dontAsk --strict-mcp-config --safe-mode --disable-slash-commands --no-session-persistence --system-prompt <search-only JSON prompt>`.
 - The prompt asks for strict JSON `[{url, title, snippet, subreddit, postedDate?, query}]`, Reddit thread URLs only, copied from results, never invented; results are declared untrusted.
@@ -149,7 +163,7 @@ Concurrency: every read-modify-write of `posts.json` (`upsertFetched`, `updatePo
 
 - `init <slug> <url>` → creates config skeleton, then runs `analyze`.
 - `analyze <slug>` → brand analysis, merges suggestions into config (keeps user edits, prints diff).
-- `fetch <slug> [--source websearch|reddit] [--max-queries N]`: OAuth API if `REDDIT_CLIENT_ID/SECRET` are set, else web search; `--source` overrides.
+- `fetch <slug> [--source direct|duckduckgo|claude|reddit] [--max-queries N]`: Discovery only. Default `direct` = every configured direct search source; `claude` (alias `websearch`) = claude -p WebSearch; `reddit` = OAuth API. No query cap unless `--max-queries` is given.
 - `import <slug> <url|file> [--text "..."|--text-file F] [--title "..."]` (see Manual import).
 - `score <slug> [--limit N]`, `draft <slug> [--min N] [--limit N]`, `subreddits <slug>` (Reddit API only).
 - Unknown `--flags` print a warning and are ignored.

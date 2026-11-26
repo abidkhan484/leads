@@ -194,3 +194,8 @@ test('writes pass the CSRF checks', async () => {
   assert.equal((await call('DELETE', '/api/projects/alpha/communities/shopify')).status, 415);
   assert.ok(cfg().subreddits.includes('shopify'));
 });
+
+test('monitoredSubreddits also skips {monitoring:false} entries', () => {
+  const cfg = { subreddits: ['a1', { name: 'b2', monitoring: false }, { name: 'c3' }, 'd4'], unmonitored: ['d4'] };
+  assert.deepEqual(monitoredSubreddits(cfg), ['a1', 'c3']);
+});

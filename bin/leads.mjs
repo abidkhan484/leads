@@ -22,11 +22,14 @@ Commands:
   init <slug> <url>                 create config/projects/<slug>.json, then run analyze
   analyze <slug>                    brand analysis of the product URL; merges suggested
                                     keywords/subreddits/competitors into the config
-  fetch <slug> [--source websearch|reddit] [--max-queries N] [--export FILE [--no-store]] [--retrieve]
-                                    find + prefilter Reddit posts into data/<slug>/posts.json.
-                                    Source: Reddit OAuth API when REDDIT_CLIENT_ID/SECRET are
-                                    set, otherwise web search via claude -p (WebSearch only;
-                                    4 queries per claude call, default cap 16 queries).
+  fetch <slug> [--source S] [--max-queries N] [--export FILE [--no-store]] [--retrieve]
+                                    Discovery: find + prefilter Reddit threads into
+                                    data/<slug>/posts.json. Default: every configured direct
+                                    search source (duckduckgo), every query, no cap.
+                                    --source duckduckgo|claude|reddit|direct (claude = claude -p
+                                    WebSearch, opt-in; websearch is an old name for it;
+                                    reddit = OAuth API, needs REDDIT_CLIENT_ID/SECRET).
+                                    --max-queries N: opt-in limit on queries per source.
                                     --export also writes a portable file (source defaults to
                                     reddit); --no-store skips the local store. --retrieve (default
                                     with --export when REDDIT_SESSION is set) also reads each
@@ -45,8 +48,9 @@ Commands:
                                     draft replies for posts scoring >= N
                                     (default: minScoreForDraft; limit default: all)
   subreddits <slug>                 subreddit stats -> data/<slug>/subreddits.json
-  daily [<slug>|--all] [--source ..] [--trigger manual|daily]
-                                    fetch -> score -> draft -> data/<slug>/digests/YYYY-MM-DD.md
+  daily [<slug>|--all] [--source S] [--max-queries N] [--trigger manual|daily]
+                                    one Run: Discovery -> score -> draft ->
+                                    data/<slug>/digests/YYYY-MM-DD.md
                                     (--trigger daily = scheduled Run: skipped while paused)
   schedule install|status|remove [--apply]
                                     systemd user timer for the daily Run (docs/SCHEDULE.md);
@@ -218,13 +222,14 @@ async function cmdInit(slug, url, io) {
   return cmdAnalyze(slug, io);
 }
 
-// OAuth API when app credentials are configured, else web search; --source overrides.
-export function pickSource(flags = {}, env = process.env) {
-  if (flags.source !== undefined) {
-    if (!['websearch', 'reddit'].includes(flags.source)) throw new UsageError('--source must be websearch or reddit');
-    return flags.source;
-  }
-  return env.REDDIT_CLIENT_ID && env.REDDIT_CLIENT_SECRET ? 'reddit' : 'websearch';
+// Discovery source for fetch/daily: 'direct' (every configured direct search source) by
+// default; --source picks one: duckduckgo, claude (alias websearch), reddit (OAuth API).
+export const SOURCE_CHOICES = ['direct', 'duckduckgo', 'claude', 'websearch', 'reddit'];
+export function pickSource(flags = {}) {
+  if (flags.source === undefined) return 'direct';
+  if (!SOURCE_CHOICES.includes(flags.source))
+    throw new UsageError(`--source must be one of ${SOURCE_CHOICES.join(', ')}`);
+  return flags.source === 'websearch' ? 'claude' : flags.source;
 }
 
 const { BLOCKED_HELP } = pipeline;
@@ -253,11 +258,14 @@ async function cmdFetch(slug, flags, io) {
       throw e;
     }
   } else {
-    const maxQueries = intFlag(flags, 'max-queries', discover.DEFAULT_MAX_QUERIES);
-    io.log(
-      `Searching the web for Reddit threads for ${slug} (${cfg.subreddits.length} subreddits, ${cfg.keywords.length} keywords; claude -p + WebSearch) ...`,
-    );
-    r = await discover.discoverForProject(cfg, { log: io.log, maxQueries });
+    io.log(`Discovery for ${slug} (sources: ${discover.resolveSources(source).join(', ')}) ...`);
+    r = await discover.discover(cfg, {
+      sources: source,
+      fetch: io.fetch || globalThis.fetch,
+      ask: (prompt, o) => ai.askJson(prompt, o),
+      log: io.log,
+      maxQueries: intFlag(flags, 'max-queries', undefined),
+    });
   }
   const { added, updated } = flags['no-store'] ? { added: 0, updated: 0 } : store.upsertFetched(slug, r.posts);
   const env = io.env ?? process.env;
@@ -269,16 +277,17 @@ async function cmdFetch(slug, flags, io) {
       ? `Seen ${r.seen} posts, ${r.posts.length} passed the prefilter (${source}, ${secs}s; local store not touched).`
       : `Seen ${r.seen} posts, ${r.posts.length} passed the prefilter: ${added} new, ${updated} updated (${source}, ${secs}s).`,
   );
-  const what = source === 'reddit' ? 'Reddit request' : 'web search call';
-  if (r.errors.length) io.err(`${r.errors.length} ${what}(s) failed:\n  ${r.errors.join('\n  ')}`);
+  const what = source === 'reddit' ? 'Reddit request' : 'search request';
+  if (r.errors.length) io.err(`${r.errors.length} ${what} problem(s):\n  ${r.errors.join('\n  ')}`);
   if (source === 'reddit' && r.errors.some((e) => /HTTP 403/.test(e)) && !process.env.REDDIT_CLIENT_ID) {
     io.err(
-      'hint: Reddit blocks unauthenticated JSON requests (HTTP 403). Use the default web search\n' +
-        '  source (--source websearch), or set REDDIT_CLIENT_ID / REDDIT_CLIENT_SECRET in .env and run with\n' +
+      'hint: Reddit blocks unauthenticated JSON requests (HTTP 403). Use the default direct search\n' +
+        '  sources (no --source), or set REDDIT_CLIENT_ID / REDDIT_CLIENT_SECRET in .env and run with\n' +
         '  node --env-file-if-exists=.env bin/leads.mjs ...',
     );
   }
-  if (r.requests && r.errors.length === r.requests) throw new Error(`all ${r.requests} ${what}s failed`);
+  const failed = source === 'reddit' ? r.errors.length : r.failed;
+  if (r.requests && failed === r.requests) throw new Error(`all ${r.requests} ${what}s failed`);
   let exportPosts = r.posts;
   if (wantRetrieve) {
     const opts = { fetch: io.fetch, clock: io.clock ?? pipeline.realClock, session: env.REDDIT_SESSION, log: io.log };
@@ -442,7 +451,7 @@ async function cmdDaily(pos, flags, io) {
     products,
     trigger: pickTrigger(flags),
     source: pickSource(flags),
-    maxQueries: intFlag(flags, 'max-queries', discover.DEFAULT_MAX_QUERIES),
+    maxQueries: intFlag(flags, 'max-queries', undefined),
     client: io.client,
     ...(io.fetch ? { fetch: io.fetch } : {}),
     log: io.log,

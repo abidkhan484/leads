@@ -4,11 +4,11 @@
 
 **Blocked by:** 01
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Fake DuckDuckGo HTML yields stored Leads with source recorded
-- [ ] Off-site / non-thread URLs rejected
-- [ ] Blocked source recorded in Activity, Run continues
-- [ ] Duplicate thread from two sources stored once with both sources
-- [ ] Default Run makes no Claude call for Discovery
-- [ ] ADR and docs updated
+- [x] Fake DuckDuckGo HTML yields stored Leads with source recorded
+- [x] Off-site / non-thread URLs rejected
+- [x] Blocked source recorded in Activity, Run continues
+- [x] Duplicate thread from two sources stored once with both sources
+- [x] Default Run makes no Claude call for Discovery
+- [x] ADR and docs updated

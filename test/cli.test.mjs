@@ -209,15 +209,46 @@ test('subreddits writes data/<slug>/subreddits.json and prints a table', async (
   assert.ok(existsSync(join(ROOT, 'config', 'projects', 'demo.json')));
 });
 
-test('pickSource: OAuth when credentials set, else websearch; --source overrides', async () => {
+test('pickSource: every direct source by default; --source picks one', async () => {
   const { pickSource } = await import('../bin/leads.mjs');
-  assert.equal(pickSource({}, {}), 'websearch');
-  assert.equal(pickSource({}, { REDDIT_CLIENT_ID: 'a', REDDIT_CLIENT_SECRET: 'b' }), 'reddit');
-  assert.equal(pickSource({ source: 'websearch' }, { REDDIT_CLIENT_ID: 'a', REDDIT_CLIENT_SECRET: 'b' }), 'websearch');
-  assert.throws(() => pickSource({ source: 'rss' }, {}), /websearch or reddit/);
+  assert.equal(pickSource({}), 'direct');
+  assert.equal(pickSource({ source: 'duckduckgo' }), 'duckduckgo');
+  assert.equal(pickSource({ source: 'claude' }), 'claude');
+  assert.equal(pickSource({ source: 'websearch' }), 'claude', 'old name');
+  assert.equal(pickSource({ source: 'reddit' }), 'reddit');
+  assert.throws(() => pickSource({ source: 'rss' }), /--source must be one of/);
 });
 
-test('fetch defaults to web search via claude (WebSearch only) and stores websearch posts', async () => {
+test('fetch defaults to DuckDuckGo with no claude call and stores the Leads with their source', async () => {
+  const urls = [];
+  const html =
+    '<div class="result"><a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.reddit.com%2Fr%2Fshopify%2Fcomments%2Fdd1%2Fannouncement_bar_app%2F&amp;rut=x">Announcement bar app? : r/shopify</a>' +
+    '<a class="result__snippet" href="#">Which <b>announcement bar app</b> is best?</a></div>';
+  const { io } = makeIo();
+  io.fetch = async (url) => {
+    urls.push(String(url));
+    return { status: 200, ok: true, text: async () => html };
+  };
+  let claudeCalls = 0;
+  ai.setRunner(async () => {
+    claudeCalls++;
+    return envelope('[]');
+  });
+  try {
+    await main(['fetch', 'demo', '--max-queries', '1'], io);
+  } finally {
+    ai.setRunner(defaultFake);
+  }
+  assert.equal(claudeCalls, 0);
+  assert.equal(urls.length, 1);
+  assert.ok(urls[0].startsWith('https://html.duckduckgo.com/html/?q=site%3Areddit.com'));
+  const p = store.loadPosts('demo').posts.t3_dd1;
+  assert.deepEqual(p.sources, ['duckduckgo']);
+  assert.equal(p.title, 'Announcement bar app?');
+  assert.equal(p.body, 'Which announcement bar app is best?');
+});
+
+test('fetch --source claude uses claude WebSearch only and stores websearch posts', async () => {
   const seen = [];
   ai.setRunner(async (req) => {
     seen.push(req);
@@ -235,7 +266,7 @@ test('fetch defaults to web search via claude (WebSearch only) and stores websea
   });
   try {
     const { io, out, err } = makeIo();
-    await main(['fetch', 'demo', '--bogus', 'x'], io);
+    await main(['fetch', 'demo', '--source', 'claude', '--bogus', 'x'], io);
     assert.ok(err.some((l) => /unknown option --bogus/.test(l)));
     assert.ok(seen.length >= 1);
     assert.equal(seen[0].args[seen[0].args.indexOf('--tools') + 1], 'WebSearch');
@@ -243,7 +274,7 @@ test('fetch defaults to web search via claude (WebSearch only) and stores websea
     assert.equal(p.source, 'websearch');
     assert.equal(p.createdUtc, null);
     assert.equal(p.body, 'Which announcement bar app is best?');
-    assert.ok(out.some((l) => /\(websearch, \d+s\)/.test(l)));
+    assert.ok(out.some((l) => /\(claude, \d+s\)/.test(l)));
   } finally {
     ai.setRunner(defaultFake);
   }

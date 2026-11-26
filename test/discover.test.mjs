@@ -67,7 +67,7 @@ test('parsePostedDate, cleanTitle, titleFromSlug', () => {
   assert.equal(d.titleFromSlug('best_bar_app'), 'best bar app');
 });
 
-test('buildQueries: per-subreddit OR groups + site-wide keyword queries, capped', () => {
+test('buildQueries: per-subreddit OR groups + site-wide keyword queries, no cap unless asked', () => {
   const { queries, skipped } = d.buildQueries(cfg);
   assert.deepEqual(
     queries.map((q) => q.q),
@@ -85,7 +85,7 @@ test('buildQueries: per-subreddit OR groups + site-wide keyword queries, capped'
   assert.equal(capped.skipped, 1);
 });
 
-test('discoverForProject: WebSearch-only claude calls, batches of 4, validates and maps results', async () => {
+test('claude source: WebSearch-only claude calls, batches of 4, validates and maps results', async () => {
   const many = { ...cfg, keywords: ['a1', 'a2', 'a3', 'a4', 'a5'], subreddits: ['shopify'] };
   // 2 sub queries + 5 global = 7 queries -> 2 calls (4 + 3)
   ai.setRunner(async (req) => {
@@ -130,7 +130,7 @@ test('discoverForProject: WebSearch-only claude calls, batches of 4, validates a
     );
   });
   const logs = [];
-  const r = await d.discoverForProject(many, { nowSec: NOW, log: (m) => logs.push(m) });
+  const r = await d.discover(many, { sources: 'claude', nowSec: NOW, log: (m) => logs.push(m) });
   assert.equal(calls.length, 2);
   assert.equal(r.requests, 2);
   assert.deepEqual(r.errors, []);
@@ -162,6 +162,7 @@ test('discoverForProject: WebSearch-only claude calls, batches of 4, validates a
   assert.equal(a.url, 'https://www.reddit.com/r/shopify/comments/aaa111/need_a1_app/');
   assert.equal(a.createdUtc, Date.UTC(2025, 10, 18, 12) / 1000);
   assert.equal(a.source, 'websearch');
+  assert.deepEqual(a.sources, ['claude']);
   assert.match(a.body, /longer snippet/);
   assert.equal(a.author, '');
   assert.ok(!('_queryKeywords' in a));
@@ -174,7 +175,7 @@ test('discoverForProject: WebSearch-only claude calls, batches of 4, validates a
   assert.ok(logs.some((l) => /2 invalid\/non-Reddit dropped/.test(l)));
 });
 
-test('discoverForProject records a failed batch and continues; calls never overlap', async () => {
+test('claude source records a failed batch and continues; calls never overlap', async () => {
   let active = 0,
     maxActive = 0,
     n = 0;
@@ -186,7 +187,7 @@ test('discoverForProject records a failed batch and continues; calls never overl
     if (++n === 1) throw new Error('claude exited 1: boom');
     return envelope('[]');
   });
-  const r = await d.discoverForProject({ ...cfg, keywords: ['a1', 'a2', 'a3', 'a4', 'a5'] }, { nowSec: NOW });
+  const r = await d.discover({ ...cfg, keywords: ['a1', 'a2', 'a3', 'a4', 'a5'] }, { sources: 'claude', nowSec: NOW });
   assert.equal(r.requests, 3);
   assert.equal(r.errors.length, 1);
   assert.match(r.errors[0], /boom/);
@@ -210,4 +211,200 @@ test('manualPost: validates URL, derives title, keeps existing fields', () => {
   assert.equal(again.body, undefined);
   assert.equal(again.source, undefined);
   assert.throws(() => d.manualPost('https://example.com/r/x/comments/abc/'), /not a Reddit thread URL/);
+});
+
+// ---------------------------------------------------------------------------
+// Direct sources (DuckDuckGo HTML), merge, blocking, pacing, resume. Fake fetch only.
+// ---------------------------------------------------------------------------
+const ddgResult = (url, title, snippet, { redirect = true } = {}) =>
+  `<div class="result results_links web-result"><h2 class="result__title"><a rel="nofollow" class="result__a" href="${
+    redirect ? `//duckduckgo.com/l/?uddg=${encodeURIComponent(url)}&amp;rut=abc` : url
+  }">${title}</a></h2><a class="result__snippet" href="#">${snippet}</a></div>`;
+const ddgPage = (...results) => `<!doctype html><html><body><div id="links">${results.join('')}</div></body></html>`;
+const ANOMALY =
+  '<html><body><div class="anomaly-modal__title">Unfortunately, bots use DuckDuckGo too.</div></body></html>';
+
+function htmlFetch(handler) {
+  const calls = [];
+  const fn = async (url, init) => {
+    calls.push({ url: String(url), init });
+    const r = await handler(String(url), calls.length);
+    const { status = 200, body = '' } = typeof r === 'string' ? { body: r } : r;
+    return { status, ok: status >= 200 && status < 300, text: async () => body };
+  };
+  fn.calls = calls;
+  return fn;
+}
+
+function fakeClock(start = 1_000_000) {
+  const c = { t: start, slept: [] };
+  c.now = () => c.t;
+  c.sleep = async (ms) => {
+    c.slept.push(ms);
+    c.t += ms;
+  };
+  return c;
+}
+
+const one = { ...cfg, keywords: ['announcement bar app'], subreddits: ['shopify'] }; // 2 queries
+
+test('duckduckgo parseResults: redirect (uddg) and direct links, entities, snippets', async () => {
+  const { parseResults, resultUrl } = await import('../lib/sources/duckduckgo.mjs');
+  const r = parseResults(
+    ddgPage(
+      ddgResult(
+        'https://www.reddit.com/r/shopify/comments/abc/x/?a=1&b=2',
+        'Best <b>bar</b> &amp; app',
+        'Snip &#x27;one&#39;',
+      ),
+      ddgResult('https://example.com/page', 'Other', 'two', { redirect: false }),
+    ),
+  );
+  assert.deepEqual(r, [
+    { url: 'https://www.reddit.com/r/shopify/comments/abc/x/?a=1&b=2', title: 'Best bar & app', snippet: "Snip 'one'" },
+    { url: 'https://example.com/page', title: 'Other', snippet: 'two' },
+  ]);
+  assert.equal(resultUrl('//duckduckgo.com/y.js?ad_provider=x'), null, 'ad links without uddg are dropped');
+  assert.deepEqual(parseResults('<html>no results</html>'), []);
+});
+
+test('duckduckgo: Leads with sources[], off-site and non-thread URLs rejected, 2 s pacing, honest UA', async () => {
+  const fetch = htmlFetch(() =>
+    ddgPage(
+      ddgResult(
+        'https://www.reddit.com/r/shopify/comments/d1/need_announcement_bar_app/',
+        'Need an announcement bar app : r/shopify',
+        'Any announcement bar app?',
+      ),
+      ddgResult('https://evil.example/r/shopify/comments/zz9/', 'phish announcement bar app', 'x'),
+      ddgResult('https://www.reddit.com/r/shopify/', 'r/shopify announcement bar app', 'community page'),
+      ddgResult('https://www.reddit.com/user/someone/comments/u1/x/', 'announcement bar app', 'user page'),
+    ),
+  );
+  const clock = fakeClock();
+  const ask = async () => assert.fail('no claude call in direct Discovery');
+  const stored = [];
+  const r = await d.discover(one, { fetch, clock, ask, nowSec: NOW, onPosts: (p) => stored.push(...p) });
+  assert.equal(fetch.calls.length, 2, 'every query, one request each');
+  for (const c of fetch.calls) {
+    assert.match(c.url, /^https:\/\/html\.duckduckgo\.com\/html\/\?q=site%3Areddit\.com/);
+    assert.match(c.init.headers['User-Agent'], /^reddit-leads\//);
+  }
+  assert.deepEqual(clock.slept, [2000], 'queries at least 2 s apart on the injected clock');
+  assert.equal(r.posts.length, 1);
+  const p = r.posts[0];
+  assert.equal(p.id, 't3_d1');
+  assert.equal(p.title, 'Need an announcement bar app');
+  assert.deepEqual(p.sources, ['duckduckgo']);
+  assert.deepEqual(p.matchedKeywords, ['announcement bar app']);
+  assert.equal(r.rejected, 6, '3 bad URLs per query x 2 queries');
+  assert.equal(stored.length, 2, 'onPosts gets each query batch');
+  assert.deepEqual(r.sources.duckduckgo, { status: 'ok', queries: 2, found: 2, errors: 0, of: 2 });
+});
+
+for (const [label, res] of [
+  ['403', { status: 403, body: 'Forbidden' }],
+  ['202 anomaly page', { status: 202, body: ANOMALY }],
+  ['challenge page with no results', { status: 200, body: ANOMALY }],
+]) {
+  test(`duckduckgo ${label} = blocked: recorded, source skipped for the rest of the Run, others continue`, async () => {
+    const fetch = htmlFetch(() => res);
+    const calls = [];
+    ai.setRunner(async (req) => {
+      calls.push(req);
+      return envelope(
+        JSON.stringify([
+          {
+            url: 'https://www.reddit.com/r/shopify/comments/c1/announcement_bar_app/',
+            title: 't',
+            snippet: 's',
+            query: 1,
+          },
+        ]),
+      );
+    });
+    const state = {};
+    const r = await d.discover(one, {
+      sources: ['duckduckgo', 'claude'],
+      fetch,
+      clock: fakeClock(),
+      nowSec: NOW,
+      state,
+    });
+    assert.equal(fetch.calls.length, 1, 'no further DuckDuckGo requests after a block');
+    assert.equal(r.sources.duckduckgo.status, 'blocked');
+    assert.match(r.errors.join('\n'), /duckduckgo blocked/);
+    assert.equal(calls.length, 1, 'claude source still ran');
+    assert.deepEqual(
+      r.posts.map((p) => p.id),
+      ['t3_c1'],
+    );
+    // the same Run resumed: DuckDuckGo stays skipped
+    const again = await d.discover(one, { sources: ['duckduckgo'], fetch, clock: fakeClock(), nowSec: NOW, state });
+    assert.equal(fetch.calls.length, 1);
+    assert.equal(again.requests, 0);
+  });
+}
+
+test('the same thread from two sources is returned once with both sources', async () => {
+  const url = 'https://www.reddit.com/r/shopify/comments/dup1/announcement_bar_app/';
+  const fetch = htmlFetch(() => ddgPage(ddgResult(url, 'Announcement bar app', 'short')));
+  ai.setRunner(async () =>
+    envelope(
+      JSON.stringify([{ url, title: 'x', snippet: 'a much longer snippet about an announcement bar app', query: 1 }]),
+    ),
+  );
+  const r = await d.discover(one, { sources: 'duckduckgo,claude', fetch, clock: fakeClock(), nowSec: NOW });
+  assert.equal(r.posts.length, 1);
+  assert.deepEqual(r.posts[0].sources, ['duckduckgo', 'claude']);
+  assert.match(r.posts[0].body, /much longer/);
+});
+
+test('an interrupted Discovery resumes without re-running finished queries', async () => {
+  const fetch = htmlFetch((_url, n) => {
+    if (n === 2) throw new Error('network down');
+    return ddgPage(
+      ddgResult('https://www.reddit.com/r/shopify/comments/r1/announcement_bar_app/', 'Announcement bar app', 's'),
+    );
+  });
+  const state = {};
+  let saves = 0;
+  const r1 = await d.discover(one, { fetch, clock: fakeClock(), nowSec: NOW, state, save: () => saves++ });
+  assert.equal(r1.errors.length, 1);
+  assert.ok(saves >= 2);
+  assert.equal(state.sources.duckduckgo.done.length, 1);
+  const before = fetch.calls.length;
+  const r2 = await d.discover(one, { fetch, clock: fakeClock(), nowSec: NOW, state });
+  assert.equal(fetch.calls.length - before, 1, 'only the unfinished query runs again');
+  assert.equal(r2.errors.length, 0);
+  assert.equal(state.sources.duckduckgo.done.length, 2);
+  assert.equal(r2.seen, 1);
+});
+
+test('queries come from saved intentQueries when present, else enabled keywords; Communities can be toggled', () => {
+  const withIntents = {
+    ...cfg,
+    intentQueries: ['need an announcement bar for shopify', 'site:reddit.com/r/x "y"'],
+    subreddits: ['shopify'],
+  };
+  assert.deepEqual(
+    d.buildQueries(withIntents).queries.map((q) => q.q),
+    [
+      'site:reddit.com/r/shopify need an announcement bar for shopify',
+      'site:reddit.com need an announcement bar for shopify',
+      'site:reddit.com/r/x "y"',
+    ],
+  );
+  const objs = {
+    ...cfg,
+    keywords: [{ phrase: 'on', enabled: true }, { phrase: 'off', enabled: false }, 'plain'],
+    subreddits: [{ name: 'shopify', monitoring: false }, 'ecommerce'],
+  };
+  assert.deepEqual(
+    d.buildQueries(objs).queries.map((q) => q.q),
+    ['site:reddit.com/r/ecommerce ("on" OR "plain")', 'site:reddit.com "on"', 'site:reddit.com "plain"'],
+  );
+  assert.throws(() => d.resolveSources('bing'), /unknown search source/);
+  assert.deepEqual(d.resolveSources(), ['duckduckgo']);
+  assert.deepEqual(d.resolveSources('websearch'), ['claude']);
 });

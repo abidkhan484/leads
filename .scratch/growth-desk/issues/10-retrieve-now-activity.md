@@ -4,7 +4,7 @@
 
 **Blocked by:** 01, 07
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Run start / status / refusal tested at the API
-- [ ] Activity listing tested
+- [x] Run start / status / refusal tested at the API
+- [x] Activity listing tested

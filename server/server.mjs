@@ -30,6 +30,7 @@ import {
   cleanCommunity,
   COMMUNITY_RE,
 } from '../lib/communities.mjs';
+import { createRunControl, handleRunRoutes } from './runs.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = resolve(HERE, '..');
@@ -476,7 +477,9 @@ function workspaceSummary({ product = null, threshold }) {
 export function createApp({
   binPath = join(APP_ROOT, 'bin', 'leads.mjs'),
   loadAi = () => import('../lib/ai.mjs'),
+  runs = {}, // Run control options (runFn, readTemp, tempLimit, loadSettings); see server/runs.mjs
 } = {}) {
+  const runControl = createRunControl(runs);
   const jobs = new Map(); // id -> job record
   let runningJob = null; // one CLI job at a time, globally
   let draftBusy = false; // one claude draft at a time (heat)
@@ -563,6 +566,7 @@ export function createApp({
 
   async function api(req, res, parts, url) {
     const m = req.method;
+    if (await handleRunRoutes(runControl, req, res, parts, url, { sendJson, readJsonBody })) return;
     // /api/workspace/summary
     if (parts[1] === 'workspace' && parts[2] === 'summary' && parts.length === 3) {
       if (m !== 'GET') throw httpError(405, 'method not allowed');
@@ -816,6 +820,7 @@ export function createApp({
   server.on('close', () => {
     if (runningJob?.child) runningJob.child.kill('SIGTERM');
   });
+  server.runControl = runControl;
   return server;
 }
 
