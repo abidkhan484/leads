@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 process.env.LEADS_TEMP_SOFT = '1000';
+delete process.env.REDDIT_SESSION;
 process.env.LEADS_ROOT = mkdtempSync(join(tmpdir(), 'leads-discover-test-'));
 const ai = await import('../lib/ai.mjs');
 const d = await import('../lib/discover.mjs');
@@ -405,6 +406,6 @@ test('queries come from saved intentQueries when present, else enabled keywords;
     ['site:reddit.com/r/ecommerce ("on" OR "plain")', 'site:reddit.com "on"', 'site:reddit.com "plain"'],
   );
   assert.throws(() => d.resolveSources('bing'), /unknown search source/);
-  assert.deepEqual(d.resolveSources(), ['duckduckgo']);
+  assert.deepEqual(d.resolveSources(), ['duckduckgo', 'redditsearch']);
   assert.deepEqual(d.resolveSources('websearch'), ['claude']);
 });
