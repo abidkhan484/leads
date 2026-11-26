@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 process.env.LEADS_TEMP_SOFT = '1000';
+for (const k of ['BRAVE_API_KEY', 'GOOGLE_CSE_KEY', 'GOOGLE_CSE_ID']) delete process.env[k];
 process.env.LEADS_ROOT = mkdtempSync(join(tmpdir(), 'leads-discover-test-'));
 const ai = await import('../lib/ai.mjs');
 const d = await import('../lib/discover.mjs');
@@ -405,6 +406,138 @@ test('queries come from saved intentQueries when present, else enabled keywords;
     ['site:reddit.com/r/ecommerce ("on" OR "plain")', 'site:reddit.com "on"', 'site:reddit.com "plain"'],
   );
   assert.throws(() => d.resolveSources('bing'), /unknown search source/);
-  assert.deepEqual(d.resolveSources(), ['duckduckgo']);
+  assert.deepEqual(d.resolveSources(), ['duckduckgo', 'brave', 'google']);
   assert.deepEqual(d.resolveSources('websearch'), ['claude']);
+});
+
+// ---------------------------------------------------------------------------
+// Brave and Google Programmable Search (canned JSON). Keys never leak.
+// ---------------------------------------------------------------------------
+const BRAVE_KEY = 'brave-secret-KEY-123';
+const GOOGLE_KEY = 'google-secret-KEY-456';
+const keyEnv = { BRAVE_API_KEY: BRAVE_KEY, GOOGLE_CSE_KEY: GOOGLE_KEY, GOOGLE_CSE_ID: 'cx-1' };
+const thread = (id) => `https://www.reddit.com/r/shopify/comments/${id}/announcement_bar_app/`;
+const assertNoKeys = (...things) => {
+  const s = JSON.stringify(things);
+  assert.ok(!s.includes(BRAVE_KEY) && !s.includes(GOOGLE_KEY), 'no API key in logs, Activity or errors');
+};
+
+test('brave: results from web.results[], key only in header, merged with google', async () => {
+  const fetch = htmlFetch((url) =>
+    url.startsWith('https://api.search.brave.com/')
+      ? JSON.stringify({
+          web: {
+            results: [
+              {
+                url: thread('b1'),
+                title: 'Need <b>announcement bar app</b>',
+                description: 'help',
+                page_age: '2025-11-18T10:00:00',
+              },
+            ],
+          },
+        })
+      : JSON.stringify({ items: [{ link: thread('b1'), title: 'same', snippet: 's' }] }),
+  );
+  const logs = [];
+  const r = await d.discover(one, {
+    sources: 'brave,google',
+    env: keyEnv,
+    fetch,
+    clock: fakeClock(),
+    nowSec: NOW,
+    log: (m) => logs.push(m),
+  });
+  const braveCalls = fetch.calls.filter((c) => c.url.includes('brave'));
+  assert.equal(braveCalls.length, 2);
+  assert.match(braveCalls[0].url, /^https:\/\/api\.search\.brave\.com\/res\/v1\/web\/search\?q=site%3Areddit\.com/);
+  assert.equal(braveCalls[0].init.headers['X-Subscription-Token'], BRAVE_KEY);
+  assert.equal(braveCalls[0].init.headers.Accept, 'application/json');
+  assert.ok(!braveCalls[0].url.includes(BRAVE_KEY));
+  assert.equal(r.posts.length, 1);
+  assert.deepEqual(r.posts[0].sources, ['brave', 'google']);
+  assert.equal(r.sources.brave.status, 'ok');
+  assertNoKeys(logs, r);
+});
+
+test('google: items[] paged through start up to 10 pages', async () => {
+  const page = (n) => ({
+    items: Array.from({ length: 10 }, (_, i) => ({
+      link: thread(`g${n}x${i}`),
+      title: 'announcement bar app',
+      snippet: 's',
+    })),
+    queries: { nextPage: [{}] },
+  });
+  const sw = { ...one, subreddits: [] };
+  const fetch = htmlFetch((url) => JSON.stringify(page(new URL(url).searchParams.get('start') || '1')));
+  const r = await d.discover(sw, { sources: ['google'], env: keyEnv, fetch, clock: fakeClock(), nowSec: NOW });
+  assert.equal(fetch.calls.length, 10, 'stops at 10 pages');
+  const starts = fetch.calls.map((c) => new URL(c.url).searchParams.get('start'));
+  assert.deepEqual(starts, [null, '11', '21', '31', '41', '51', '61', '71', '81', '91']);
+  assert.equal(new URL(fetch.calls[0].url).searchParams.get('cx'), 'cx-1');
+  assert.equal(r.posts.length, 100);
+
+  const f2 = htmlFetch(() => JSON.stringify({ items: [{ link: thread('one'), title: 't', snippet: 's' }] }));
+  await d.discover(sw, { sources: ['google'], env: keyEnv, fetch: f2, clock: fakeClock(), nowSec: NOW });
+  assert.equal(f2.calls.length, 1, 'a short page stops paging');
+});
+
+test('brave and google not configured: recorded in Activity, no requests', async () => {
+  const fetch = htmlFetch(() => assert.fail('no request'));
+  const r = await d.discover(one, {
+    sources: 'brave,google',
+    env: { GOOGLE_CSE_ID: 'cx' },
+    fetch,
+    clock: fakeClock(),
+    nowSec: NOW,
+  });
+  assert.equal(r.sources.brave.status, 'not-configured');
+  assert.match(r.sources.brave.reason, /BRAVE_API_KEY not set/);
+  assert.equal(r.sources.google.status, 'not-configured');
+  assert.match(r.sources.google.reason, /GOOGLE_CSE_KEY not set/);
+});
+
+for (const status of [403, 429]) {
+  test(`brave and google HTTP ${status} = blocked; keys never in logs or Activity`, async () => {
+    const fetch = htmlFetch(() => ({ status, body: '{"error":"quota"}' }));
+    const logs = [];
+    const r = await d.discover(one, {
+      sources: 'brave,google',
+      env: keyEnv,
+      fetch,
+      clock: fakeClock(),
+      nowSec: NOW,
+      log: (m) => logs.push(m),
+    });
+    assert.equal(fetch.calls.length, 2, 'one request each, then skipped');
+    assert.equal(r.sources.brave.status, 'blocked');
+    assert.equal(r.sources.google.status, 'blocked');
+    assertNoKeys(logs, r);
+  });
+}
+
+test('google error messages strip the key from URLs', async () => {
+  const fetch = htmlFetch(() => ({ status: 500, body: 'oops' }));
+  const logs = [];
+  const log = (m) => logs.push(m);
+  const r = await d.discover(one, { sources: ['google'], env: keyEnv, fetch, clock: fakeClock(), nowSec: NOW, log });
+  assert.match(
+    r.errors.join('\n'),
+    /google HTTP 500 for https:\/\/www\.googleapis\.com\/customsearch\/v1\?key=REDACTED/,
+  );
+  assertNoKeys(logs, r);
+  const thrower = async () => {
+    throw new Error(`connect failed https://www.googleapis.com/customsearch/v1?key=${GOOGLE_KEY}&cx=1`);
+  };
+  const r2 = await d.discover(one, {
+    sources: ['google'],
+    env: keyEnv,
+    fetch: thrower,
+    clock: fakeClock(),
+    nowSec: NOW,
+    log,
+  });
+  assert.equal(r2.sources.google.errors, 2);
+  assertNoKeys(logs, r2);
 });

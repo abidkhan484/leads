@@ -4,8 +4,8 @@
 
 **Blocked by:** 02
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Both adapters tested with canned JSON
-- [ ] Not-configured and blocked recorded in Activity
-- [ ] Keys never appear in logs, Activity or exports
+- [x] Both adapters tested with canned JSON
+- [x] Not-configured and blocked recorded in Activity
+- [x] Keys never appear in logs, Activity or exports
