@@ -23,6 +23,13 @@ import {
 } from '../lib/store.mjs';
 import { manualPost, normalizeRedditUrl } from '../lib/discover.mjs';
 import { loadWorkspaceSettings, saveWorkspaceSettings, validateWorkspacePatch } from '../lib/settings.mjs';
+import {
+  summarizeCommunities,
+  communityLeads,
+  isQualified,
+  cleanCommunity,
+  COMMUNITY_RE,
+} from '../lib/communities.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = resolve(HERE, '..');
@@ -65,6 +72,7 @@ const CONFIG_FIELDS = {
   keywords: isStrList,
   negativeKeywords: isStrList,
   subreddits: isStrList,
+  unmonitored: isStrList,
   competitors: isStrList,
   maxAgeDays: isInt(1, 365),
   minScoreForDraft: isInt(0, 100),
@@ -205,6 +213,88 @@ function subredditList(slug, cfg) {
   const set = new Set((cfg.subreddits || []).map((s) => s.toLowerCase()));
   for (const p of Object.values(loadPosts(slug).posts)) if (p.subreddit) set.add(String(p.subreddit).toLowerCase());
   return [...set].sort();
+}
+
+// ---------- Communities ----------
+function requireCommunityName(raw) {
+  const name = cleanCommunity(raw);
+  if (!COMMUNITY_RE.test(name)) throw httpError(400, 'invalid Community name (2-21 letters, digits or _)');
+  return name;
+}
+
+const sameName = (a, b) => cleanCommunity(a).toLowerCase() === cleanCommunity(b).toLowerCase();
+
+function findCommunity(cfg, name) {
+  const found = (cfg.subreddits || []).map(cleanCommunity).find((s) => sameName(s, name));
+  if (!found) throw httpError(404, 'no such Community');
+  return found;
+}
+
+function communityDetail(slug, cfg, name) {
+  const posts = Object.values(loadPosts(slug).posts);
+  const summary = summarizeCommunities({ ...cfg, subreddits: [name] }, posts)[0];
+  const discussions = communityLeads(posts, name)
+    .filter(isQualified)
+    .sort((a, b) => b.intent.score - a.intent.score || (b.createdUtc ?? 0) - (a.createdUtc ?? 0))
+    .map((p) => ({
+      id: p.id,
+      title: p.title,
+      url: p.url,
+      score: p.intent.score,
+      status: p.status,
+      createdUtc: p.createdUtc ?? null,
+      fetchedAt: p.fetchedAt ?? null,
+    }));
+  return { ...summary, discussions };
+}
+
+async function communitiesRoute(req, res, slug, nameRaw) {
+  const m = req.method;
+  if (nameRaw === undefined) {
+    if (m === 'GET') {
+      const cfg = loadProject(slug);
+      return sendJson(res, 200, {
+        communities: summarizeCommunities(cfg, Object.values(loadPosts(slug).posts)),
+      });
+    }
+    if (m !== 'POST') throw httpError(405, 'method not allowed');
+    const body = await readJsonBody(req);
+    if (!body || typeof body !== 'object' || Array.isArray(body)) throw httpError(400, 'body must be a JSON object');
+    for (const k of Object.keys(body)) if (k !== 'name') throw httpError(400, `unknown field: ${k}`);
+    if (typeof body.name !== 'string') throw httpError(400, 'name must be a string');
+    const name = requireCommunityName(body.name);
+    const cfg = loadProject(slug);
+    if ((cfg.subreddits || []).some((s) => sameName(s, name))) throw httpError(409, 'Community already added');
+    if ((cfg.subreddits || []).length >= 500) throw httpError(400, 'too many Communities');
+    saveProject({ ...cfg, subreddits: [...(cfg.subreddits || []), name] });
+    return sendJson(res, 201, communityDetail(slug, loadProject(slug), name));
+  }
+  if (!['GET', 'PATCH', 'DELETE'].includes(m)) throw httpError(405, 'method not allowed');
+  // read the body before any lookup can fail, so error replies never cut off an unread upload
+  const body = m === 'GET' ? null : await readJsonBody(req);
+  const want = requireCommunityName(nameRaw);
+  const cfg = loadProject(slug);
+  const name = findCommunity(cfg, want);
+  if (m === 'GET') return sendJson(res, 200, communityDetail(slug, cfg, name));
+  if (m === 'PATCH') {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) throw httpError(400, 'body must be a JSON object');
+    for (const k of Object.keys(body)) if (k !== 'monitored') throw httpError(400, `unknown field: ${k}`);
+    if (typeof body.monitored !== 'boolean') throw httpError(400, 'monitored must be true or false');
+    const unmonitored = (cfg.unmonitored || []).filter((s) => !sameName(s, name));
+    if (!body.monitored) unmonitored.push(name);
+    saveProject({ ...cfg, unmonitored });
+    return sendJson(res, 200, communityDetail(slug, loadProject(slug), name));
+  }
+  if (m === 'DELETE') {
+    if (body && (typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length))
+      throw httpError(400, 'DELETE takes an empty JSON body');
+    saveProject({
+      ...cfg,
+      subreddits: (cfg.subreddits || []).filter((s) => !sameName(s, name)),
+      unmonitored: (cfg.unmonitored || []).filter((s) => !sameName(s, name)),
+    });
+    return sendJson(res, 200, { removed: name });
+  }
 }
 
 // ---------- Workspace summary (Overview) ----------
@@ -523,6 +613,7 @@ export function createApp({
         }
         throw httpError(405, 'method not allowed');
       }
+      if (parts[3] === 'communities' && parts.length <= 5) return communitiesRoute(req, res, slug, parts[4]);
       if (parts.length === 4 && parts[3] === 'posts' && m === 'POST') {
         // Add a post by hand: { url, text?, title? } -> source "manual"
         const body = await readJsonBody(req);
