@@ -763,3 +763,64 @@ a:focus-visible {
   gap: 3px;
   font-size: 13px;
 }
+
+/* Retrieve now + Activity */
+.run-bar {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.run-progress {
+  font-size: 13px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.run-entry {
+  margin-bottom: 12px;
+}
+.run-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 10px;
+}
+.run-status {
+  font-size: 12px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--none-bg);
+  color: var(--none);
+}
+.run-status.s-ok {
+  background: var(--hi-bg);
+  color: var(--hi);
+}
+.run-status.s-failed {
+  background: var(--lo-bg);
+  color: var(--lo);
+}
+.run-steps,
+.run-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  list-style: none;
+  padding: 0;
+  margin: 6px 0;
+  font-size: 13px;
+}
+.run-steps .step-failed {
+  color: var(--lo);
+}
+.run-note {
+  color: var(--mid);
+  font-size: 13px;
+}
+.run-errors {
+  font-size: 13px;
+  color: var(--lo);
+}

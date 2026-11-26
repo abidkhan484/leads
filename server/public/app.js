@@ -7,12 +7,14 @@ import { renderOverview } from './js/pages/overview.js';
 import { renderInbox, renderKeywords } from './js/pages/inbox.js';
 import { renderProfile, renderStyle, renderSettings } from './js/pages/settings.js';
 import { placeholder } from './js/pages/placeholder.js';
+import { renderActivity } from './js/pages/activity.js';
+import { initRunBar } from './js/runbar.js';
 
 registerPage('overview', { title: 'Overview', render: renderOverview });
 registerPage('inbox', { title: 'Lead inbox', render: renderInbox });
 registerPage('replies', { title: 'Reply queue', render: placeholder('The Reply queue is coming soon.') });
 registerPage('mentions', { title: 'Mentions', render: placeholder('Competitor mentions are coming soon.') });
-registerPage('activity', { title: 'Activity', render: placeholder('The Run history is coming soon.') });
+registerPage('activity', { title: 'Activity', render: renderActivity });
 registerPage('communities', {
   title: 'Communities',
   render: placeholder('Community fit is coming soon. Edit watched Communities on the Keywords page for now.'),
@@ -50,6 +52,7 @@ async function init() {
     toast(e.message, true);
   }
   renderProductNav();
+  initRunBar();
   await startRouter().catch((e) => toast(e.message, true));
 }
 
