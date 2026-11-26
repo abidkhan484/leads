@@ -25,3 +25,13 @@ node --env-file-if-exists=.env server/server.mjs   # dashboard on http://127.0.0
 node --test                               # tests (no network, claude mocked)
 npm run lint && npm run format:check     # eslint + prettier (pre-commit runs lint-staged + tests)
 ```
+
+## Agent skills
+
+### Issue tracker
+
+Local markdown under `.scratch/<feature>/`. See `docs/agents/issue-tracker.md`.
+
+### Domain docs
+
+Single-context: `GLOSSARY.md` + `docs/adr/` at the root. See `docs/agents/domain.md`.
