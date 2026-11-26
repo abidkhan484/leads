@@ -11,6 +11,7 @@ process.env.LEADS_TEMP_SOFT = '1000';
 process.env.LEADS_CLAUDE_BIN = join(ROOT, 'no-such-claude'); // like a machine without claude installed
 delete process.env.REDDIT_CLIENT_ID;
 delete process.env.REDDIT_CLIENT_SECRET;
+delete process.env.REDDIT_SESSION;
 after(() => rmSync(ROOT, { recursive: true, force: true }));
 
 const store = await import('../lib/store.mjs');
@@ -267,4 +268,102 @@ test('round trip: export on one "machine", import on another, then score works a
   assert.equal(p.status, 'new');
   assert.equal(p.intent, null);
   assert.equal(p.url, 'https://www.reddit.com/r/shopify/comments/aaa/x/');
+});
+
+// Fake www.reddit.com thread endpoint for Retrieval (cookie GETs).
+const threadFetch = (calls) => async (url) => {
+  calls.push(url);
+  const id = /comments\/([a-z0-9]+)\//.exec(url)[1];
+  const post = child(id, 'Best announcement bar app?', { selftext: `full body ${id}`, score: 42, num_comments: 7 });
+  const comment = {
+    kind: 't1',
+    data: { name: `t1_c${id}`, author: 'helper', score: 9, body: 'try X', created_utc: nowSec() - 100 },
+  };
+  return {
+    status: 200,
+    ok: true,
+    headers: { get: (k) => (k === 'content-type' ? 'application/json' : null) },
+    json: async () => [listing(post), listing(comment)],
+  };
+};
+const fakeClock = { now: () => Date.parse('2026-11-20T08:00:00.000Z'), sleep: async () => {} };
+
+test('fetch --export --no-store with REDDIT_SESSION exports full body, comments and retrieval (no claude, no store)', async () => {
+  rmSync(join(ROOT, 'data', 'demo'), { recursive: true, force: true });
+  const calls = [];
+  const { io } = makeIo({ fetch: threadFetch(calls), clock: fakeClock, env: { REDDIT_SESSION: 'cookie' } });
+  const file = join(ROOT, 'retrieved.json');
+  await main(['fetch', 'demo', '--export', file, '--no-store'], io);
+  assert.equal(calls.length, 1);
+  assert.ok(!existsSync(postsFile('demo')), 'local store not touched');
+  const ex = JSON.parse(readFileSync(file, 'utf8'));
+  assert.equal(ex.format, 'reddit-leads-export/2');
+  const p = ex.posts[0];
+  assert.equal(p.body, 'full body aaa');
+  assert.equal(p.redditScore, 42);
+  assert.equal(p.comments[0].body, 'try X');
+  assert.deepEqual(p.retrieval, { status: 'full', at: '2026-11-20T08:00:00.000Z' });
+  assert.doesNotThrow(() => validateExport(ex));
+});
+
+test('round trip of v2 fields; full retrieval upgrades a snippet Lead but keeps status, notes, draft, pasted body', async () => {
+  const extras = {
+    comments: [{ id: 't1_x', author: 'a', score: 3, body: 'c', createdUtc: 1, depth: 0 }],
+    retrieval: { status: 'full', at: '2026-11-20T08:00:00.000Z' },
+    removed: false,
+    stickied: false,
+    sources: ['websearch', 'subreddit-new'],
+    fit: { relevance: 30, intent: 20, freshness: 10, evidence: 5 },
+    summary: 'wants a bar app',
+    competitor: 'Hextom',
+    mentions: ['Hextom'],
+  };
+  const { buildExport } = await import('../lib/export.mjs');
+  const ex = buildExport('demo', [goodPost('rt2', extras)]);
+  assert.equal(ex.format, 'reddit-leads-export/2');
+  const back = validateExport(JSON.parse(JSON.stringify(ex)));
+  for (const [k, v] of Object.entries(extras)) assert.deepEqual(back.posts[0][k], v, k);
+
+  store.upsertFetched('demo', [
+    goodPost('up1', { body: 'snippet', source: 'websearch' }),
+    goodPost('up2', { body: 'snippet', source: 'websearch' }),
+  ]);
+  store.updatePost('demo', 't3_up1', { status: 'replied', notes: 'mine', draft: { text: 'd' }, body: 'pasted' });
+  const { io, out } = makeIo();
+  const v2 = exportFile('v2.json', [
+    goodPost('up1', { body: 'full', source: 'websearch', ...extras }),
+    goodPost('up2', { body: 'full', source: 'websearch', ...extras }),
+  ]);
+  await main(['import-export', v2], io);
+  assert.ok(out.some((l) => /2 upgraded to full retrieval/.test(l)));
+  const { posts } = store.loadPosts('demo');
+  assert.equal(posts.t3_up1.body, 'pasted');
+  assert.equal(posts.t3_up1.status, 'replied');
+  assert.equal(posts.t3_up1.notes, 'mine');
+  assert.equal(posts.t3_up1.draft.text, 'd');
+  assert.equal(posts.t3_up2.body, 'full');
+  for (const p of [posts.t3_up1, posts.t3_up2]) {
+    assert.equal(p.retrieval.status, 'full');
+    assert.deepEqual(p.comments, extras.comments);
+    assert.deepEqual(p.fit, extras.fit);
+    assert.equal(p.summary, 'wants a bar app');
+    assert.deepEqual(p.mentions, ['Hextom']);
+  }
+
+  // A later snippet-only import never downgrades the retrieved body.
+  const snip = exportFile('v2b.json', [goodPost('up2', { body: 'snip2', source: 'websearch' })]);
+  await main(['import-export', snip], makeIo().io);
+  assert.equal(store.loadPosts('demo').posts.t3_up2.body, 'full');
+
+  const bad = exportFile('v2c.json', [goodPost('bad1', { fit: { relevance: 99 } })]);
+  await assert.rejects(main(['import-export', bad], makeIo().io), /fit\.relevance/);
+});
+
+test('import-export still accepts a version 1 file', async () => {
+  const { io, out } = makeIo();
+  await main(['import-export', exportFile('v1.json', [goodPost('old1')], { format: 'reddit-leads-export/1' })], io);
+  assert.ok(out.some((l) => /1 added/.test(l)));
+  const p = store.loadPosts('demo').posts.t3_old1;
+  assert.equal(p.status, 'new');
+  assert.equal(p.retrieval, undefined);
 });

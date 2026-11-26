@@ -8,6 +8,7 @@ import * as reddit from '../lib/reddit.mjs';
 import * as ai from '../lib/ai.mjs';
 import * as discover from '../lib/discover.mjs';
 import * as exporter from '../lib/export.mjs';
+import * as retrievalLib from '../lib/retrieval.mjs';
 import * as pipeline from '../lib/run.mjs';
 
 export { renderDigest, localDate } from '../lib/run.mjs';
@@ -20,13 +21,15 @@ Commands:
   init <slug> <url>                 create config/projects/<slug>.json, then run analyze
   analyze <slug>                    brand analysis of the product URL; merges suggested
                                     keywords/subreddits/competitors into the config
-  fetch <slug> [--source websearch|reddit] [--max-queries N] [--export FILE [--no-store]]
+  fetch <slug> [--source websearch|reddit] [--max-queries N] [--export FILE [--no-store]] [--retrieve]
                                     find + prefilter Reddit posts into data/<slug>/posts.json.
                                     Source: Reddit OAuth API when REDDIT_CLIENT_ID/SECRET are
                                     set, otherwise web search via claude -p (WebSearch only;
                                     4 queries per claude call, default cap 16 queries).
                                     --export also writes a portable file (source defaults to
-                                    reddit); --no-store skips the local store.
+                                    reddit); --no-store skips the local store. --retrieve (default
+                                    with --export when REDDIT_SESSION is set) also reads each
+                                    thread's full post and top comments; no claude needed.
                                     Stops the whole run on HTTP 403 or a block page.
   probe [--sub NAME]                ONE anonymous GET to r/NAME/new.json (default shopify):
                                     is Reddit reachable from this network? Exit 0 if yes
@@ -52,7 +55,7 @@ LEADS_SEARCH_MODEL (default haiku). claude binary: LEADS_CLAUDE_BIN, else PATH, 
 
 // Flags each command understands; anything else gets a warning (and is ignored).
 const KNOWN_FLAGS = {
-  fetch: ['source', 'max-queries', 'export', 'no-store'],
+  fetch: ['source', 'max-queries', 'export', 'no-store', 'retrieve'],
   probe: ['sub'],
   'import-export': ['project'],
   score: ['limit'],
@@ -68,7 +71,8 @@ function parseArgs(argv) {
     flags = {};
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === '--all' || a === '--help' || a === '-h' || a === '--no-store') flags[a.replace(/^-+/, '')] = true;
+    if (a === '--all' || a === '--help' || a === '-h' || a === '--no-store' || a === '--retrieve')
+      flags[a.replace(/^-+/, '')] = true;
     else if (a.startsWith('--')) {
       const [k, v] = a.includes('=') ? a.slice(2).split('=', 2) : [a.slice(2), argv[++i]];
       if (v === undefined) throw new UsageError(`missing value for --${k}`);
@@ -249,6 +253,9 @@ async function cmdFetch(slug, flags, io) {
     r = await discover.discoverForProject(cfg, { log: io.log, maxQueries });
   }
   const { added, updated } = flags['no-store'] ? { added: 0, updated: 0 } : store.upsertFetched(slug, r.posts);
+  const env = io.env ?? process.env;
+  const wantRetrieve = Boolean(flags.retrieve) || Boolean(exportFile && env.REDDIT_SESSION);
+  let retrieval = null;
   const secs = Math.round((Date.now() - started) / 1000);
   io.log(
     flags['no-store']
@@ -265,12 +272,27 @@ async function cmdFetch(slug, flags, io) {
     );
   }
   if (r.requests && r.errors.length === r.requests) throw new Error(`all ${r.requests} ${what}s failed`);
+  let exportPosts = r.posts;
+  if (wantRetrieve) {
+    const opts = { fetch: io.fetch, clock: io.clock ?? pipeline.realClock, session: env.REDDIT_SESSION, log: io.log };
+    if (flags['no-store']) {
+      retrieval = await retrievalLib.retrieveList(r.posts, opts);
+      exportPosts = retrieval.posts;
+    } else {
+      retrieval = await retrievalLib.retrievePending(slug, opts);
+      const ids = new Set(r.posts.map((p) => p.id));
+      exportPosts = store.queryPosts(slug, { sort: 'new' }).filter((p) => ids.has(p.id));
+    }
+    if (retrieval.errors.length)
+      io.err(`${retrieval.errors.length} retrieval(s) failed:\n  ${retrieval.errors.join('\n  ')}`);
+    if (retrieval.blocked) io.err(`Retrieval blocked: ${retrieval.blocked} (the export keeps the snippets).`);
+  }
   if (exportFile) {
-    writeFileAtomic(exportFile, JSON.stringify(exporter.buildExport(slug, r.posts), null, 2) + '\n');
+    writeFileAtomic(exportFile, JSON.stringify(exporter.buildExport(slug, exportPosts), null, 2) + '\n');
     io.log(`Exported ${r.posts.length} post(s) to ${exportFile}`);
     io.log(`Next, on the machine with the dashboard: node bin/leads.mjs import-export <file>`);
   }
-  return { ...r, added, updated, source, exportFile };
+  return { ...r, added, updated, source, exportFile, retrieved: retrieval?.retrieved ?? 0 };
 }
 
 // probe: exactly one anonymous GET. Returns the exit code (0 reachable, 1 not).
@@ -306,12 +328,12 @@ async function cmdImportExport(file, flags, io) {
   const slug = flags.project ?? data.project;
   store.loadProject(slug); // the project must exist here (for score/draft afterwards)
   if (slug !== data.project) io.log(`Note: file was exported for "${data.project}", importing into "${slug}".`);
-  const { added, updated } = store.upsertFetched(slug, data.posts);
+  const { added, updated, retrieved } = exporter.mergeImport(slug, data.posts);
   io.log(
-    `Imported ${data.posts.length} post(s) from ${data.host || 'unknown host'} (exported ${data.exportedAt}): ${added} added, ${updated} updated.`,
+    `Imported ${data.posts.length} post(s) from ${data.host || 'unknown host'} (exported ${data.exportedAt}): ${added} added, ${updated} updated${retrieved ? `, ${retrieved} upgraded to full retrieval` : ''}.`,
   );
   io.log(`Next: node bin/leads.mjs score ${slug} && node bin/leads.mjs draft ${slug} (or use the dashboard).`);
-  return { added, updated };
+  return { added, updated, retrieved };
 }
 
 // import <slug> <url|file>: manual Reddit thread URLs (source "manual"); never contacts Reddit.

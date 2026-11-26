@@ -4,7 +4,7 @@
 
 **Blocked by:** 04, 06
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Round-trip of new fields tested
-- [ ] Old version imports
+- [x] Round-trip of new fields tested
+- [x] Old version imports
