@@ -4,10 +4,10 @@
 
 **Blocked by:** 01
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Canned thread JSON fills post, comments, metadata
-- [ ] ≥ 3 s pacing verified with fake clock
-- [ ] 403 / challenge stops Retrieval, snippets kept, retried next Run
-- [ ] User fields never overwritten
-- [ ] Cookie never logged
+- [x] Canned thread JSON fills post, comments, metadata
+- [x] ≥ 3 s pacing verified with fake clock
+- [x] 403 / challenge stops Retrieval, snippets kept, retried next Run
+- [x] User fields never overwritten
+- [x] Cookie never logged
