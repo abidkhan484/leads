@@ -4,8 +4,8 @@
 
 **Blocked by:** 06, 07
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Listing API tested for each tab, search, chip and Drafted filter
-- [ ] Review tick stored; Copy disabled until ticked (manual check)
-- [ ] Replied/rejected Leads never reappear as new
+- [x] Listing API tested for each tab, search, chip and Drafted filter
+- [x] Review tick stored; Copy disabled until ticked (manual check)
+- [x] Replied/rejected Leads never reappear as new

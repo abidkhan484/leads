@@ -1,5 +1,6 @@
-// Lead inbox (temporary): the original single-Product Feed, plus the legacy Keywords form.
-// Ticket 08 replaces the inbox; a later ticket replaces the form.
+// Lead inbox: Leads from every Product (or the one picked in the sidebar), ranked by Fit
+// score, with tabs, search, filter chips and in-place details. Also hosts the legacy
+// Keywords form (a later ticket replaces it).
 import {
   $,
   $$,
@@ -7,235 +8,307 @@ import {
   api,
   productPath,
   activeSlug,
+  state as app,
+  productName,
   toast,
+  el,
   relAge,
   band,
   safeRedditUrl,
   emptyMsg,
 } from '../core.js';
 
-const state = { slug: null, cfg: null, posts: [], sel: -1, jobTimer: null };
-const P = (s = state.slug) => productPath(s);
+const state = {
+  leads: [],
+  sel: -1,
+  tab: 'all',
+  layout: 'list',
+  open: new Set(), // keys of Leads whose details are shown
+  jobTimer: null,
+  slug: null, // Keywords form Product
+  cfg: null,
+};
+const key = (lead) => `${lead.product}/${lead.id}`;
+const leadPath = (lead) => `${productPath(lead.product)}/posts/${encodeURIComponent(lead.id)}`;
 
-// Load the Product's config when it changes (or when forced).
-async function useProduct(slug, { reload = false } = {}) {
-  if (!slug) return false;
-  if (slug === state.slug && state.cfg && !reload) return true;
-  state.slug = slug;
-  state.posts = [];
-  state.sel = -1;
-  state.cfg = await api(P());
-  fillForms();
-  return true;
+function remember(name, value) {
+  try {
+    localStorage.setItem(`inbox.${name}`, value);
+  } catch {
+    /* storage unavailable */
+  }
+}
+function recall(name) {
+  try {
+    return localStorage.getItem(`inbox.${name}`);
+  } catch {
+    return null;
+  }
 }
 
-function productNote(sectionId) {
-  const note = $(`#${sectionId} .product-note`);
-  if (note) note.textContent = state.cfg ? `Product: ${state.cfg.name || state.slug}` : '';
-}
-
-// ---------- feed ----------
-function filterQuery() {
+// ---------- listing ----------
+function listQuery() {
   const q = new URLSearchParams();
-  const min = Number($('#minScore').value);
-  if (min > 0) q.set('minScore', String(min));
-  q.set('status', $('#status').value);
-  if ($('#subreddit').value) q.set('subreddit', $('#subreddit').value);
-  if ($('#age').value !== '0') q.set('sinceDays', $('#age').value);
+  if (app.product) q.set('product', app.product);
+  q.set('tab', state.tab);
+  const search = $('#inboxSearch').value.trim();
+  if (search) q.set('q', search);
+  if ($('#fCommunity').value) q.set('community', $('#fCommunity').value);
+  if ($('#fKeyword').value) q.set('keyword', $('#fKeyword').value);
+  if ($('#fStatus').value) q.set('status', $('#fStatus').value);
+  const comments = $('#fComments').value;
+  if (/^\d+$/.test(comments) && Number(comments) > 0) q.set('minComments', comments);
+  if (Number($('#minScore').value) > 0) q.set('minScore', $('#minScore').value);
   if ($('#drafted').value) q.set('drafted', $('#drafted').value);
-  q.set('sort', 'score');
   return q;
 }
 
-async function loadPosts({ keepSel = false } = {}) {
-  if (!state.slug) return;
-  const prevId = state.posts[state.sel]?.id;
+async function loadLeads({ keepSel = false } = {}) {
+  const prev = state.leads[state.sel];
   try {
-    const data = await api(`${P()}/posts?${filterQuery()}`);
-    state.posts = data.posts;
-    renderCounts(data.counts);
-    renderSubreddits(data.subreddits);
-    const idx = keepSel && prevId ? state.posts.findIndex((p) => p.id === prevId) : -1;
-    state.sel = idx >= 0 ? idx : state.posts.length ? 0 : -1;
+    const data = await api(`/api/leads?${listQuery()}`);
+    state.leads = data.leads;
+    fillSelect($('#fCommunity'), data.communities, (s) => `r/${s}`);
+    fillSelect($('#fKeyword'), data.keywords, (s) => s);
+    const idx = keepSel && prev ? state.leads.findIndex((l) => key(l) === key(prev)) : -1;
+    state.sel = idx >= 0 ? idx : state.leads.length ? 0 : -1;
+    $('#inboxCount').textContent = `${state.leads.length} Lead${state.leads.length === 1 ? '' : 's'}`;
     renderFeed();
   } catch (e) {
-    toast(`Could not load posts: ${e.message}`, true);
+    toast(`Could not load Leads: ${e.message}`, true);
   }
 }
 
-function renderCounts(counts) {
-  const el = $('#counts');
-  el.replaceChildren();
-  for (const s of ['new', 'pending', 'replied', 'rejected', 'archived']) {
-    const b = document.createElement('button');
-    b.className = `count c-${s}`;
-    b.type = 'button';
-    b.title = `Show ${STATUS_LABEL[s]}`;
-    const n = document.createElement('strong');
-    n.textContent = String(counts?.[s] ?? 0);
-    const l = document.createElement('span');
-    l.textContent = STATUS_LABEL[s];
-    b.append(n, l);
-    b.addEventListener('click', () => {
-      $('#status').value = s;
-      loadPosts();
-    });
-    el.append(b);
-  }
-  const t = document.createElement('span');
-  t.className = 'count total muted';
-  t.textContent = `${counts?.total ?? 0} total`;
-  el.append(t);
-}
-
-function renderSubreddits(list) {
-  const sel = $('#subreddit');
+function fillSelect(sel, list, label) {
   const cur = sel.value;
-  sel.replaceChildren(new Option('All', ''));
-  for (const s of list || []) sel.append(new Option(`r/${s}`, s));
+  sel.replaceChildren(new Option('Any', ''));
+  for (const s of list || []) sel.append(new Option(label(s), s));
   sel.value = (list || []).includes(cur) ? cur : '';
+}
+
+function renderTabs() {
+  for (const b of $$('#page-inbox .tab')) b.setAttribute('aria-selected', String(b.dataset.tab === state.tab));
+  for (const b of $$('#page-inbox [data-layout]')) b.classList.toggle('active', b.dataset.layout === state.layout);
+  const feed = $('#feed');
+  feed.classList.toggle('layout-list', state.layout === 'list');
+  feed.classList.toggle('layout-cards', state.layout === 'cards');
 }
 
 function renderFeed() {
   const feed = $('#feed');
   feed.replaceChildren();
-  if (!state.posts.length) {
-    feed.append(emptyMsg('No posts match these filters.'));
+  if (!state.leads.length) {
+    feed.append(emptyMsg('No Leads match these filters.'));
     return;
   }
   const frag = document.createDocumentFragment();
-  state.posts.forEach((p, i) => frag.append(buildCard(p, i)));
+  state.leads.forEach((l, i) => frag.append(buildCard(l, i)));
   feed.append(frag);
   markSelected(false);
 }
 
-function buildCard(post, index) {
+// Retrieval got the whole thread, or the user pasted it.
+function isSnippetOnly(lead) {
+  if (lead.bodyEdited) return false;
+  if (lead.retrieval) return lead.retrieval.status !== 'full';
+  return lead.source === 'websearch';
+}
+
+function competitorOf(lead) {
+  if (typeof lead.competitor === 'string' && lead.competitor) return lead.competitor;
+  if (Array.isArray(lead.mentions) && lead.mentions.length) return lead.mentions.join(', ');
+  if (lead.competitor) return 'yes';
+  return null;
+}
+
+function buildCard(lead, index) {
   const card = $('#cardTpl').content.firstElementChild.cloneNode(true);
-  card.dataset.id = post.id;
-  const score = post.intent?.score;
+  card.dataset.key = key(lead);
+  const score = lead.intent?.score;
   const badge = $('.badge', card);
   badge.textContent = score == null ? '–' : String(score);
   badge.classList.add(`b-${band(score)}`);
-  badge.title =
-    score == null ? 'Not scored yet' : `Intent score${post.intent?.category ? ` · ${post.intent.category}` : ''}`;
-  $('.sub', card).textContent = post.subreddit ? `r/${post.subreddit}` : '';
+  badge.title = score == null ? 'Not scored yet' : 'Fit score';
+  $('.sub', card).textContent = lead.subreddit ? `r/${lead.subreddit}` : '';
+  $('.product-tag', card).textContent = lead.productName || productName(lead.product);
   const age = $('.age', card);
-  age.textContent = post.createdUtc ? relAge(post.createdUtc) : 'date unknown';
-  if (post.createdUtc) age.title = new Date(post.createdUtc * 1000).toLocaleString();
-  else if (post.fetchedAt) age.title = `First seen ${new Date(post.fetchedAt).toLocaleString()}`;
-  const snip = $('.snippet-badge', card);
-  snip.hidden = !isSnippetOnly(post);
-  const src = $('.source', card);
-  src.textContent = post.source === 'manual' ? 'added by hand' : post.source === 'websearch' ? 'web search' : '';
+  age.textContent = lead.createdUtc ? relAge(lead.createdUtc) : 'date unknown';
+  if (lead.createdUtc) age.title = new Date(lead.createdUtc * 1000).toLocaleString();
+  else if (lead.fetchedAt) age.title = `Found ${new Date(lead.fetchedAt).toLocaleString()}`;
+  $('.snippet-badge', card).hidden = !isSnippetOnly(lead);
+  const comp = competitorOf(lead);
+  const compBadge = $('.competitor-badge', card);
+  compBadge.hidden = !comp;
+  if (comp) compBadge.textContent = comp === 'yes' ? 'Competitor mention' : `Competitor: ${comp}`;
   const pill = $('.status-pill', card);
-  pill.textContent = STATUS_LABEL[post.status] || post.status || '';
-  pill.classList.add(`s-${post.status}`);
-  $('.title', card).textContent = post.title || '(no title)';
+  pill.textContent = STATUS_LABEL[lead.status] || lead.status || '';
+  pill.classList.add(`s-${lead.status}`);
+  $('.title', card).textContent = lead.title || '(no title)';
+  $('.preview', card).textContent = (lead.summary || lead.body || '').slice(0, 280);
 
   const kw = $('.kw', card);
-  for (const k of post.matchedKeywords || []) {
-    const c = document.createElement('span');
-    c.className = 'chip';
-    c.textContent = k;
-    kw.append(c);
-  }
+  for (const k of lead.matchedKeywords || []) kw.append(el('span', { class: 'chip', text: k }));
   if (!kw.childElementCount) kw.remove();
 
-  const reason = $('.reason', card);
-  if (post.intent?.reason) reason.textContent = post.intent.reason;
-  else reason.remove();
+  const toggle = $('.toggle-details', card);
+  const details = $('.details', card);
+  const setOpen = (open) => {
+    if (open && !details.dataset.filled) fillDetails(lead, card);
+    details.hidden = !open;
+    toggle.textContent = open ? 'Hide details' : 'Show details';
+    toggle.setAttribute('aria-expanded', String(open));
+    if (open) state.open.add(key(lead));
+    else state.open.delete(key(lead));
+  };
+  toggle.addEventListener('click', () => setOpen(details.hidden));
+  if (state.open.has(key(lead))) setOpen(true);
 
-  // Post text: snippet / fetched body, replaceable by pasting the full thread text.
+  const select = () => {
+    if (state.sel !== index) {
+      state.sel = index;
+      markSelected(false);
+    }
+  };
+  card.addEventListener('focusin', select);
+  card.addEventListener('click', select);
+  return card;
+}
+
+const FIT_PARTS = [
+  ['relevance', 'Relevance', 40],
+  ['intent', 'Buying intent', 30],
+  ['freshness', 'Freshness', 20],
+  ['evidence', 'Evidence', 10],
+];
+
+function fillDetails(lead, card) {
+  const details = $('.details', card);
+  details.dataset.filled = '1';
+
+  const bars = $('.fit-bars', card);
+  if (lead.fit && typeof lead.fit === 'object') {
+    for (const [k, label, max] of FIT_PARTS) {
+      const v = Number(lead.fit[k]) || 0;
+      bars.append(
+        el(
+          'div',
+          { class: 'fit-row' },
+          el('span', { class: 'fit-label', text: label }),
+          el('meter', { min: '0', max: String(max), value: String(Math.min(v, max)) }),
+          el('span', { class: 'fit-value', text: `${v}/${max}` }),
+        ),
+      );
+    }
+  } else bars.append(el('p', { class: 'muted', text: 'No breakdown for this Lead yet.' }));
+  const reason = $('.reason', card);
+  if (lead.intent?.reason) reason.textContent = lead.intent.reason;
+  else reason.remove();
+  const summary = $('.summary', card);
+  if (lead.summary) summary.textContent = lead.summary;
+  else summary.remove();
+
+  const body = $('.body', card);
+  body.textContent = lead.body || 'No thread text yet.';
+  if (isSnippetOnly(lead)) {
+    const why = lead.retrieval?.error ? ` (${lead.retrieval.error})` : '';
+    body.before(
+      el('p', {
+        class: 'snippet-note',
+        text: `Snippet only${why}: Retrieval did not get the full thread. Check it on Reddit, or paste the text below.`,
+      }),
+    );
+  }
+  const comments = $('.comments', card);
+  for (const c of lead.comments || []) {
+    const depth = Math.max(0, Math.min(5, Number(c.depth) || 0));
+    comments.append(
+      el(
+        'div',
+        { class: `comment d-${depth}` },
+        el('div', { class: 'comment-meta muted', text: `u/${c.author || '?'} · ${c.score ?? 0} points` }),
+        el('div', { class: 'comment-body', text: c.body || '' }),
+      ),
+    );
+  }
+
   const bodyTa = $('.body-edit', card);
-  bodyTa.value = post.body || '';
-  $('.body-summary', card).textContent = isSnippetOnly(post)
-    ? 'Post text (search snippet only: paste the full post here)'
-    : post.body
-      ? 'Post text'
-      : 'Post text (empty: paste it here)';
-  $('.save-body', card).addEventListener('click', () => saveBody(post, bodyTa, card));
+  bodyTa.value = lead.body || '';
+  $('.body-wrap', card).open = isSnippetOnly(lead);
+  $('.save-body', card).addEventListener('click', () => saveBody(lead, bodyTa, card));
 
   const draft = $('.draft', card);
-  draft.value = post.draft?.text || '';
-  $('.edited', card).hidden = !post.draft?.edited;
-  draft.addEventListener('blur', () => saveDraft(post, draft, card));
+  draft.value = lead.draft?.text || '';
+  $('.edited', card).hidden = !lead.draft?.edited;
+  draft.addEventListener('blur', () => saveDraft(lead, draft, card));
 
-  $('.copy', card).addEventListener('click', () => copyText(draft.value));
-  $('.regen', card).addEventListener('click', (e) => regenerate(post, card, e.currentTarget));
+  const reviewed = $('.reviewed', card);
+  const copy = $('.copy', card);
+  const syncReview = () => {
+    reviewed.checked = Boolean(lead.reviewedAt);
+    copy.disabled = !lead.reviewedAt;
+    copy.title = lead.reviewedAt ? '' : 'Tick the review box first';
+  };
+  syncReview();
+  reviewed.addEventListener('change', async () => {
+    try {
+      Object.assign(
+        lead,
+        await api(`${leadPath(lead)}/review`, { method: 'PUT', body: { reviewed: reviewed.checked } }),
+      );
+    } catch (e) {
+      toast(`Save failed: ${e.message}`, true);
+    }
+    syncReview();
+  });
+  copy.addEventListener('click', () => {
+    if (lead.reviewedAt) copyText(draft.value);
+  });
+  $('.regen', card).addEventListener('click', (e) => regenerate(lead, card, e.currentTarget));
 
   const open = $('.open', card);
-  const href = safeRedditUrl(post.url);
+  const href = safeRedditUrl(lead.url);
   if (href) open.href = href;
   else open.remove();
 
   for (const b of $$('.st', card)) {
-    b.classList.toggle('active', b.dataset.status === post.status);
-    b.addEventListener('click', () => setStatus(post, b.dataset.status === post.status ? 'new' : b.dataset.status));
+    b.classList.toggle('active', b.dataset.status === lead.status);
+    b.addEventListener('click', () => setStatus(lead, b.dataset.status === lead.status ? 'new' : b.dataset.status));
   }
 
   const notes = $('.notes', card);
-  notes.value = post.notes || '';
+  notes.value = lead.notes || '';
   notes.addEventListener('blur', async () => {
-    if (notes.value === (post.notes || '')) return;
+    if (notes.value === (lead.notes || '')) return;
     try {
-      Object.assign(
-        post,
-        await api(`${P()}/posts/${encodeURIComponent(post.id)}`, { method: 'PATCH', body: { notes: notes.value } }),
-      );
+      Object.assign(lead, await api(leadPath(lead), { method: 'PATCH', body: { notes: notes.value } }));
       toast('Notes saved');
     } catch (e) {
       toast(`Save failed: ${e.message}`, true);
     }
   });
-
-  card.addEventListener('focusin', () => {
-    if (state.sel !== index) {
-      state.sel = index;
-      markSelected(false);
-    }
-  });
-  card.addEventListener('click', () => {
-    if (state.sel !== index) {
-      state.sel = index;
-      markSelected(false);
-    }
-  });
-  return card;
 }
 
-function isSnippetOnly(post) {
-  return post.source === 'websearch' && !post.bodyEdited;
-}
-
-async function saveBody(post, ta, card) {
-  if (ta.value === (post.body || '') && post.bodyEdited) {
+async function saveBody(lead, ta, card) {
+  if (ta.value === (lead.body || '') && lead.bodyEdited) {
     toast('No changes');
     return;
   }
   try {
-    Object.assign(
-      post,
-      await api(`${P()}/posts/${encodeURIComponent(post.id)}`, { method: 'PATCH', body: { body: ta.value } }),
-    );
-    $('.snippet-badge', card).hidden = !isSnippetOnly(post);
-    $('.body-summary', card).textContent = 'Post text';
-    toast('Post text saved; regenerate the draft to use it');
+    Object.assign(lead, await api(leadPath(lead), { method: 'PATCH', body: { body: ta.value } }));
+    $('.snippet-badge', card).hidden = !isSnippetOnly(lead);
+    $('.snippet-note', card)?.remove();
+    $('.body', card).textContent = lead.body || '';
+    toast('Thread text saved; regenerate the draft to use it');
   } catch (e) {
     toast(`Save failed: ${e.message}`, true);
   }
 }
 
-async function saveDraft(post, ta, card) {
-  if (ta.value === (post.draft?.text || '')) return;
+async function saveDraft(lead, ta, card) {
+  if (ta.value === (lead.draft?.text || '')) return;
   try {
-    Object.assign(
-      post,
-      await api(`${P()}/posts/${encodeURIComponent(post.id)}`, {
-        method: 'PATCH',
-        body: { draft: { text: ta.value } },
-      }),
-    );
-    $('.edited', card).hidden = !post.draft?.edited;
+    Object.assign(lead, await api(leadPath(lead), { method: 'PATCH', body: { draft: { text: ta.value } } }));
+    $('.edited', card).hidden = !lead.draft?.edited;
     toast('Draft saved');
   } catch (e) {
     toast(`Save failed: ${e.message}`, true);
@@ -249,17 +322,16 @@ async function copyText(text) {
   }
   try {
     await navigator.clipboard.writeText(text);
-    toast('Copied');
+    toast('Reply copied');
   } catch {
     const ta = document.createElement('textarea');
     ta.value = text;
-    ta.style.position = 'fixed';
-    ta.style.opacity = '0';
+    ta.className = 'offscreen';
     document.body.append(ta);
     ta.select();
     try {
       document.execCommand('copy');
-      toast('Copied');
+      toast('Reply copied');
     } catch {
       toast('Copy failed', true);
     }
@@ -267,20 +339,19 @@ async function copyText(text) {
   }
 }
 
-async function regenerate(post, card, btn) {
-  // Confirm whenever the user's text would be lost: an edited saved draft, or unsaved
-  // changes in the textarea (blur-save may still be in flight).
+async function regenerate(lead, card, btn) {
+  // Confirm whenever the user's text would be lost.
   const current = $('.draft', card).value;
-  const unsaved = current !== (post.draft?.text || '');
-  if ((post.draft?.edited || unsaved) && current.trim() && !confirm('Replace your draft text with a new one?')) return;
+  const unsaved = current !== (lead.draft?.text || '');
+  if ((lead.draft?.edited || unsaved) && current.trim() && !confirm('Replace your draft text with a new one?')) return;
   btn.disabled = true;
   const label = btn.textContent;
-  btn.textContent = 'Generating…';
+  btn.textContent = 'Writing…';
   try {
-    Object.assign(post, await api(`${P()}/posts/${encodeURIComponent(post.id)}/draft`, { method: 'POST', body: {} }));
-    $('.draft', card).value = post.draft?.text || '';
-    $('.edited', card).hidden = !post.draft?.edited;
-    toast('Draft regenerated');
+    Object.assign(lead, await api(`${leadPath(lead)}/draft`, { method: 'POST', body: {} }));
+    $('.draft', card).value = lead.draft?.text || '';
+    $('.edited', card).hidden = !lead.draft?.edited;
+    toast('New draft ready');
   } catch (e) {
     toast(e.message, true);
   } finally {
@@ -289,18 +360,15 @@ async function regenerate(post, card, btn) {
   }
 }
 
-async function setStatus(post, status) {
+async function setStatus(lead, status) {
   try {
-    Object.assign(
-      post,
-      await api(`${P()}/posts/${encodeURIComponent(post.id)}`, { method: 'PATCH', body: { status } }),
-    );
+    Object.assign(lead, await api(leadPath(lead), { method: 'PATCH', body: { status } }));
     toast(`Marked ${STATUS_LABEL[status].toLowerCase()}`);
     const keepIdx = state.sel;
-    await loadPosts({ keepSel: true });
-    // If the post left the current filter, stay at the same position (= next post).
-    if (!state.posts.some((p) => p.id === post.id) && state.posts.length) {
-      state.sel = Math.min(keepIdx, state.posts.length - 1);
+    await loadLeads({ keepSel: true });
+    // If the Lead left the current view, stay at the same position (= next Lead).
+    if (!state.leads.some((l) => key(l) === key(lead)) && state.leads.length) {
+      state.sel = Math.min(keepIdx, state.leads.length - 1);
       markSelected(true);
     }
   } catch (e) {
@@ -323,11 +391,11 @@ function onKey(e) {
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   const t = e.target;
   if (t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
-  if ($('#page-inbox').hidden || !state.posts.length) return;
-  const post = state.posts[state.sel];
+  if ($('#page-inbox').hidden || !state.leads.length) return;
+  const lead = state.leads[state.sel];
   switch (e.key) {
     case 'j':
-      state.sel = Math.min(state.sel + 1, state.posts.length - 1);
+      state.sel = Math.min(state.sel + 1, state.leads.length - 1);
       markSelected(true);
       break;
     case 'k':
@@ -335,10 +403,10 @@ function onKey(e) {
       markSelected(true);
       break;
     case 'r':
-      if (post) setStatus(post, 'replied');
+      if (lead) setStatus(lead, 'replied');
       break;
     case 'x':
-      if (post) setStatus(post, 'rejected');
+      if (lead) setStatus(lead, 'rejected');
       break;
     default:
       return;
@@ -346,10 +414,12 @@ function onKey(e) {
   e.preventDefault();
 }
 
-// ---------- jobs ----------
+// ---------- jobs (fetch / score one Product) ----------
 async function startJob(step) {
+  const slug = activeSlug();
+  if (!slug) return;
   try {
-    const job = await api(`${P()}/${step}`, { method: 'POST', body: {} });
+    const job = await api(`${productPath(slug)}/${step}`, { method: 'POST', body: {} });
     watchJob(job);
   } catch (e) {
     if (e.status === 409 && e.data?.job) {
@@ -372,7 +442,7 @@ function watchJob(job) {
         return;
       }
       toast(j.status === 'done' ? `${j.step} finished` : `${j.step} failed (exit ${j.exitCode})`, j.status !== 'done');
-      if (j.slug === state.slug) loadPosts({ keepSel: true });
+      if (!$('#page-inbox').hidden) loadLeads({ keepSel: true });
     } catch (e) {
       renderJob({ ...job, status: 'failed', log: `${job.log || ''}\n[ui] ${e.message}` });
     }
@@ -395,27 +465,36 @@ function renderJob(j) {
   $('#scoreBtn').disabled = busy;
 }
 
-// ---------- add post by hand ----------
+// ---------- add a Lead by hand ----------
+function fillAddProducts() {
+  const sel = $('#addForm').elements.product;
+  sel.replaceChildren(...app.products.map((p) => new Option(p.name || p.slug, p.slug)));
+  sel.value = activeSlug() || '';
+}
+
 function initAddForm() {
   const form = $('#addForm');
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const el = form.elements;
-    const body = { url: el.url.value.trim() };
-    if (el.text.value.trim()) body.text = el.text.value;
+    const f = form.elements;
+    const slug = f.product.value;
+    if (!slug) return toast('Pick a Product first', true);
+    const body = { url: f.url.value.trim() };
+    if (f.text.value.trim()) body.text = f.text.value;
     try {
-      const post = await api(`${P()}/posts`, { method: 'POST', body });
+      const post = await api(`${productPath(slug)}/posts`, { method: 'POST', body });
       toast(`Added ${post.title ? `"${post.title.slice(0, 60)}"` : post.id}`);
       form.reset();
+      fillAddProducts();
       form.closest('details').open = false;
-      await loadPosts({ keepSel: true });
+      await loadLeads({ keepSel: true });
     } catch (err) {
       toast(`Add failed: ${err.message}`, true);
     }
   });
 }
 
-// ---------- forms ----------
+// ---------- legacy Keywords form ----------
 const lines = (v) => (v || []).join('\n');
 const fromLines = (s) =>
   s
@@ -423,23 +502,31 @@ const fromLines = (s) =>
     .map((x) => x.trim())
     .filter(Boolean);
 
+async function useProduct(slug, { reload = false } = {}) {
+  if (!slug) return false;
+  if (slug === state.slug && state.cfg && !reload) return true;
+  state.slug = slug;
+  state.cfg = await api(productPath(slug));
+  fillForms();
+  return true;
+}
+
 function fillForms() {
-  const c = state.cfg;
   const kw = $('#kwForm');
-  for (const k of ['keywords', 'negativeKeywords', 'subreddits', 'competitors']) kw.elements[k].value = lines(c[k]);
+  for (const k of ['keywords', 'negativeKeywords', 'subreddits', 'competitors'])
+    kw.elements[k].value = lines(state.cfg[k]);
 }
 
 async function saveConfig(form, patch) {
   const msg = $('.save-msg', form);
   msg.textContent = 'Saving…';
   try {
-    state.cfg = await api(P(), { method: 'PUT', body: patch });
+    state.cfg = await api(productPath(state.slug), { method: 'PUT', body: patch });
     fillForms();
     msg.textContent = 'Saved';
     setTimeout(() => {
       msg.textContent = '';
     }, 2000);
-    loadPosts({ keepSel: true });
   } catch (e) {
     msg.textContent = '';
     toast(`Save failed: ${e.message}`, true);
@@ -449,11 +536,11 @@ async function saveConfig(form, patch) {
 function initForms() {
   $('#kwForm').addEventListener('submit', (e) => {
     e.preventDefault();
-    const el = e.currentTarget.elements;
+    const f = e.currentTarget.elements;
     saveConfig(
       e.currentTarget,
       Object.fromEntries(
-        ['keywords', 'negativeKeywords', 'subreddits', 'competitors'].map((k) => [k, fromLines(el[k].value)]),
+        ['keywords', 'negativeKeywords', 'subreddits', 'competitors'].map((k) => [k, fromLines(f[k].value)]),
       ),
     );
   });
@@ -464,12 +551,31 @@ let initialised = false;
 function initOnce() {
   if (initialised) return;
   initialised = true;
+  state.layout = recall('layout') === 'cards' ? 'cards' : 'list';
   const ms = $('#minScore');
   ms.addEventListener('input', () => {
     $('#minScoreOut').textContent = ms.value;
   });
-  ms.addEventListener('change', () => loadPosts());
-  for (const id of ['status', 'subreddit', 'age', 'drafted']) $(`#${id}`).addEventListener('change', () => loadPosts());
+  ms.addEventListener('change', () => loadLeads());
+  for (const id of ['fCommunity', 'fKeyword', 'fStatus', 'drafted', 'fComments'])
+    $(`#${id}`).addEventListener('change', () => loadLeads());
+  let searchTimer;
+  $('#inboxSearch').addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => loadLeads(), 250);
+  });
+  for (const b of $$('#page-inbox .tab'))
+    b.addEventListener('click', () => {
+      state.tab = b.dataset.tab;
+      renderTabs();
+      loadLeads();
+    });
+  for (const b of $$('#page-inbox [data-layout]'))
+    b.addEventListener('click', () => {
+      state.layout = b.dataset.layout;
+      remember('layout', state.layout);
+      renderTabs();
+    });
   $('#fetchBtn').addEventListener('click', () => startJob('fetch'));
   $('#scoreBtn').addEventListener('click', () => startJob('score'));
   $('#jobClose').addEventListener('click', () => {
@@ -487,30 +593,38 @@ function initOnce() {
 
 const NO_PRODUCTS = 'No Products yet. Create one with: node bin/leads.mjs init <slug> <url>';
 
-async function legacyPage(view, sectionId, opts) {
+// Overview links pass status / minScore / drafted (and tab) in the route params.
+export async function renderInbox(view, params = {}) {
   initOnce();
-  if (!(await useProduct(activeSlug(), opts))) {
+  if (!app.products.length) {
     view.append(emptyMsg(NO_PRODUCTS));
     return null;
   }
-  productNote(sectionId);
-  return sectionId;
-}
-
-// Overview links pass status / minScore / drafted in the route params.
-export async function renderInbox(view, params) {
-  const section = await legacyPage(view, 'page-inbox');
-  if (!section) return null;
-  if (params.status) {
-    const known = [...$('#status').options].some((o) => o.value === params.status);
-    $('#status').value = known ? params.status : 'all';
-    $('#minScore').value = params.minScore || '0';
+  if ('status' in params || 'minScore' in params || 'drafted' in params || 'tab' in params) {
+    state.tab = ['all', 'today', 'best', 'archived'].includes(params.tab) ? params.tab : 'all';
+    const st = params.status === 'all' ? 'new,pending,replied,rejected,archived' : params.status || '';
+    $('#fStatus').value = [...$('#fStatus').options].some((o) => o.value === st) ? st : '';
+    $('#minScore').value = /^\d+$/.test(params.minScore || '') ? params.minScore : '0';
     $('#minScoreOut').textContent = $('#minScore').value;
-    $('#drafted').value = params.drafted === '1' ? '1' : '';
+    $('#drafted').value = params.drafted === '1' ? '1' : params.drafted === '0' ? '0' : '';
   }
-  await loadPosts();
-  return section;
+  const slug = activeSlug();
+  $('#page-inbox .product-note').textContent = app.product
+    ? `Showing ${productName(app.product)}. Fetch and Score run for this Product.`
+    : `Showing every Product. Fetch and Score run for ${productName(slug)}; pick a Product in the sidebar to change that.`;
+  fillAddProducts();
+  renderTabs();
+  await loadLeads();
+  return 'page-inbox';
 }
 
 // Reload so edits made on the Product profile page (competitors) aren't overwritten.
-export const renderKeywords = (view) => legacyPage(view, 'page-keywords', { reload: true });
+export async function renderKeywords(view) {
+  initOnce();
+  if (!(await useProduct(activeSlug(), { reload: true }))) {
+    view.append(emptyMsg(NO_PRODUCTS));
+    return null;
+  }
+  $('#page-keywords .product-note').textContent = `Product: ${state.cfg.name || state.slug}`;
+  return 'page-keywords';
+}

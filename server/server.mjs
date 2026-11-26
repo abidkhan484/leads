@@ -31,6 +31,7 @@ import {
   COMMUNITY_RE,
 } from '../lib/communities.mjs';
 import { createRunControl, handleRunRoutes } from './runs.mjs';
+import { parseInboxQuery, listInbox } from '../lib/inbox.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = resolve(HERE, '..');
@@ -473,6 +474,49 @@ function workspaceSummary({ product = null, threshold }) {
   return { product, threshold, totals, products, topLeads: top, lastRun };
 }
 
+// ---------- Lead inbox (ticket 08) ----------
+//   GET /api/leads?product&tab&q&community&keyword&status&minComments&minScore&minRedditScore&drafted
+//   PUT /api/projects/:slug/posts/:id/review  { reviewed: boolean }  -> sets/clears reviewedAt
+// Returns undefined when the route is not an inbox route.
+async function inboxApi(req, res, parts, url) {
+  const m = req.method;
+  if (parts[1] === 'leads' && parts.length === 2) {
+    if (m !== 'GET') throw httpError(405, 'method not allowed');
+    const q = url.searchParams;
+    const query = parseInboxQuery(q);
+    const only = q.get('product') ? requireSlug(q.get('product')) : null;
+    const slugs = only ? [only] : listProjects();
+    const products = slugs.map((slug) => {
+      let name = slug;
+      try {
+        name = loadProject(slug).name || slug;
+      } catch (e) {
+        if (only) throw e;
+      }
+      return { slug, name, posts: loadPosts(slug).posts };
+    });
+    const threshold = highIntentThreshold();
+    return sendJson(res, 200, { threshold, ...listInbox(products, query, { threshold }) });
+  }
+  if (parts[1] === 'projects' && parts.length === 6 && parts[3] === 'posts' && parts[5] === 'review') {
+    const slug = requireSlug(parts[2]);
+    const id = requirePostId(parts[4]);
+    if (m !== 'PUT') throw httpError(405, 'method not allowed');
+    const body = await readJsonBody(req);
+    if (!body || typeof body !== 'object' || Array.isArray(body) || typeof body.reviewed !== 'boolean')
+      throw httpError(400, 'body must be { reviewed: boolean }');
+    loadProject(slug);
+    const post = updatePosts(slug, (s) => {
+      const p = s.posts[id];
+      if (!p) throw httpError(404, 'no such post');
+      p.reviewedAt = body.reviewed ? new Date().toISOString() : null;
+      return p;
+    });
+    return sendJson(res, 200, post);
+  }
+  return undefined;
+}
+
 // ---------- app ----------
 export function createApp({
   binPath = join(APP_ROOT, 'bin', 'leads.mjs'),
@@ -591,6 +635,10 @@ export function createApp({
       res.setHeader('content-disposition', `attachment; filename="reddit-leads-workspace-${day}.json"`);
       return sendJson(res, 200, workspaceExport());
     }
+    // ===== Lead inbox (ticket 08): cross-Product listing and the review tick =====
+    const inboxOut = await inboxApi(req, res, parts, url);
+    if (inboxOut !== undefined) return inboxOut;
+    // ===== end Lead inbox =====
     // /api/projects
     if (parts[1] === 'projects' && parts.length === 2) {
       if (m !== 'GET') throw httpError(405, 'method not allowed');
